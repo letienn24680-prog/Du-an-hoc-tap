@@ -32,7 +32,11 @@ import type {
   TutorStudyStyle,
 } from '../../types';
 import type { ApiSnippetPayload } from '../textbook/StudySourceSelector';
-import { sortCleanLessons, sortTheoryBlocks } from '../textbook/textbookCleanerEngine';
+import {
+  isTheoryLessonTitle,
+  sortCleanLessons,
+  sortTheoryBlocks,
+} from '../textbook/textbookCleanerEngine';
 import { autoSelectLessonsForMode } from './examMatrixHelper';
 
 interface SelectableBookOption {
@@ -503,12 +507,24 @@ export const SelfStudyTopicSelector: React.FC = () => {
                 })
               : inMemoryLessons;
 
-          setBookLessons(sortCleanLessons(merged));
+          setBookLessons(
+            sortCleanLessons(
+              merged.filter(
+                (ls) => isTheoryLessonTitle(ls.chapter_title) && isTheoryLessonTitle(ls.lesson_title)
+              )
+            )
+          );
         } finally {
           if (!cancelled) setLoadingLessons(false);
         }
       } else {
-        setBookLessons(sortCleanLessons(inMemoryLessons));
+        setBookLessons(
+          sortCleanLessons(
+            inMemoryLessons.filter(
+              (ls) => isTheoryLessonTitle(ls.chapter_title) && isTheoryLessonTitle(ls.lesson_title)
+            )
+          )
+        );
       }
     };
 
@@ -527,6 +543,9 @@ export const SelfStudyTopicSelector: React.FC = () => {
     >();
 
     for (const lesson of bookLessons) {
+      if (!isTheoryLessonTitle(lesson.chapter_title) || !isTheoryLessonTitle(lesson.lesson_title)) {
+        continue;
+      }
       const chMatch = !q || lesson.chapter_title.toLowerCase().includes(q);
       const lsMatch = !q || lesson.lesson_title.toLowerCase().includes(q);
       const blockMatch =

@@ -29,6 +29,8 @@ const LESSON_HEADING_RE =
   /^(?:bài|tiết|unit|lesson)\s+([0-9]+)\b\s*[:.\-–—]?\s*(.*)$/i;
 const FRONT_MATTER_SKIP_RE =
   /^(?:bìa|trang\s+bìa|lời\s+nói\s+đầu|mục\s+lục|hướng\s+dẫn\s+sử\s+dụng|bảng\s+giải\s+thích|bảng\s+tra\s+cứu)/i;
+const EXCLUDED_THEORY_TOC_RE =
+  /(?:bài\s+tập\s+cuối\s+chương|ôn\s+tập\s+chương|bài\s+tập\s+ôn\s+tập|hoạt\s+động\s+thực\s+hành\s+(?:và\s+)?trải\s+nghiệm)/i;
 const EXERCISE_HEADING_RE =
   /^(?:bài\s+tập(?:\s+cuối\s+chương|\s+ôn\s+tập)?|luyện\s+tập|vận\s+dụng|câu\s+hỏi\s+(?:ôn\s+tập|trắc\s+nghiệm)|thực\s+hành|khởi\s+động|hoạt\s+động\s+(?:khám\s+phá|trải\s+nghiệm|thực\s+hành))(?:\s+\d+)?(?=\s|[:.\-–—]|$)/i;
 const NUMBERED_SUBHEADING_RE =
@@ -248,6 +250,7 @@ export function buildIndexFromOutline(
     (item) =>
       item.title &&
       !FRONT_MATTER_SKIP_RE.test(item.title) &&
+      !EXCLUDED_THEORY_TOC_RE.test(item.title) &&
       typeof item.pdf_page === 'number' &&
       item.pdf_page >= 1 &&
       item.pdf_page <= numPages
@@ -384,7 +387,7 @@ function parsePrintedTocEntries(pages: ExtractedPdfPage[]): Array<{
       const rawTitle = match[1].replace(/[.\s]+$/, '').trim();
       const printedPage = Number(match[2]);
       if (!rawTitle || printedPage < 1 || printedPage > pages.length + 20) continue;
-      if (FRONT_MATTER_SKIP_RE.test(rawTitle)) continue;
+      if (FRONT_MATTER_SKIP_RE.test(rawTitle) || EXCLUDED_THEORY_TOC_RE.test(rawTitle)) continue;
 
       if (CHAPTER_HEADING_RE.test(rawTitle)) {
         entries.push({ kind: 'chapter', title: rawTitle, printedPage });
@@ -448,7 +451,11 @@ export function parseVietnameseTextbookPages(
         if (!detectedChapters.some((c) => c.title.toLowerCase() === nextLine.toLowerCase())) {
           detectedChapters.push({ title: nextLine, pdfPage: page.pageNumber });
         }
-      } else if (LESSON_HEADING_RE.test(line) && !EXERCISE_HEADING_RE.test(line)) {
+      } else if (
+        LESSON_HEADING_RE.test(line) &&
+        !EXERCISE_HEADING_RE.test(line) &&
+        !EXCLUDED_THEORY_TOC_RE.test(line)
+      ) {
         const nextLine =
           topLines[i + 1] &&
           topLines[i + 1].length <= 90 &&

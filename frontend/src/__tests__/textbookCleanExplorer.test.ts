@@ -19,9 +19,12 @@ describe('TextbookCleanExplorer helpers & markdown/LaTeX preservation', () => {
     useCleanerStore.getState().resetStore();
   });
 
-  it('filters out exercise-only and experiential sections while keeping theory lessons', () => {
+  it('filters out exercise-only, chapter-review, and experiential sections while keeping theory lessons', () => {
     expect(isTheoryLessonVisible('Bài 1: Tính đơn điệu và cực trị của hàm số')).toBe(true);
     expect(isTheoryLessonVisible('Bài tập cuối chương I')).toBe(false);
+    expect(isTheoryLessonVisible('Bài tập cuối chương 3')).toBe(false);
+    expect(isTheoryLessonVisible('Ôn tập chương I')).toBe(false);
+    expect(isTheoryLessonVisible('Ôn tập chương 4: Nguyên hàm và tích phân')).toBe(false);
     expect(isTheoryLessonVisible('Bài tập ôn tập chương 2')).toBe(false);
     expect(isTheoryLessonVisible('Hoạt động thực hành trải nghiệm: Khảo sát hàm số')).toBe(false);
     expect(isTheoryLessonVisible('Hoạt động thực hành và trải nghiệm')).toBe(false);

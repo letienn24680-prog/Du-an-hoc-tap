@@ -38,8 +38,8 @@ class Settings:
             or "https://api.xkiro.com/v1"
         )
         self.xkiro_model: str = (
-            os.getenv("XKIRO_MODEL", "google/gemini-2.5-flash").strip()
-            or "google/gemini-2.5-flash"
+            os.getenv("XKIRO_MODEL", "qwen/qwen3.5-plus:free").strip()
+            or "qwen/qwen3.5-plus:free"
         )
         # Backward-compatible aliases so existing tests/health callers continue working cleanly
         self.gemini_api_key: str = self.xkiro_api_key

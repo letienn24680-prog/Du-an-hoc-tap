@@ -311,6 +311,7 @@ def parse_toc_text(
     verified_offset, evidence = compute_verified_page_offset(
         result.chapters, all_pages, req.num_pages, result.page_offset
     )
+    result.chapters = _filter_chapters_for_theory_toc(result.chapters)
     result.page_offset = verified_offset
     result.page_offset_evidence = evidence
     return result
@@ -344,6 +345,7 @@ def parse_toc_vision(
     verified_offset, evidence = compute_verified_page_offset(
         result.chapters, [], req.num_pages, result.page_offset
     )
+    result.chapters = _filter_chapters_for_theory_toc(result.chapters)
     result.page_offset = verified_offset
     result.page_offset_evidence = evidence
     return result
@@ -452,7 +454,9 @@ def resolve_command(
 
 _EXCLUDED_TOC_RE = re.compile(
     r"(?:bài\s+tập\s+cuối\s+chương|ôn\s+tập\s+chương|bài\s+tập\s+ôn\s+tập|"
-    r"hoạt\s+động\s+thực\s+hành\s+(?:và\s+)?trải\s+nghiệm)",
+    r"hoạt\s+động\s+thực\s+hành\s+(?:và\s+)?trải\s+nghiệm|"
+    r"bai\s+tap\s+cuoi\s+chuong|on\s+tap\s+chuong|bai\s+tap\s+on\s+tap|"
+    r"hoat\s+dong\s+thuc\s+hanh\s+(?:va\s+)?trai\s+nghiem)",
     re.IGNORECASE,
 )
 
@@ -476,7 +480,8 @@ def _is_theory_toc_title(title: str) -> bool:
     norm = re.sub(r"\s+", " ", unicodedata.normalize("NFC", title or "")).strip()
     if not norm:
         return False
-    return not bool(_EXCLUDED_TOC_RE.search(norm))
+    ascii_norm = _strip_accents_and_lower(norm)
+    return not bool(_EXCLUDED_TOC_RE.search(norm) or _EXCLUDED_TOC_RE.search(ascii_norm))
 
 
 def _is_stem_subject(subject: str) -> bool:
@@ -535,9 +540,18 @@ def _filter_chapters_for_theory_toc(chapters: List[IndexedChapter]) -> List[Inde
     for ch in chapters:
         if not _is_theory_toc_title(ch.title):
             continue
-        clean_lessons: List[IndexedLesson] = [
-            ls for ls in ch.lessons if _is_theory_toc_title(ls.title)
-        ]
+        clean_lessons: List[IndexedLesson] = []
+        for ls in ch.lessons:
+            if not _is_theory_toc_title(ls.title):
+                continue
+            clean_sections = [sec for sec in (ls.sections or []) if _is_theory_toc_title(sec.title)]
+            clean_lessons.append(
+                IndexedLesson(
+                    id=ls.id,
+                    title=unicodedata.normalize("NFC", ls.title).strip(),
+                    sections=clean_sections if clean_sections else ls.sections,
+                )
+            )
         if clean_lessons:
             filtered.append(
                 IndexedChapter(

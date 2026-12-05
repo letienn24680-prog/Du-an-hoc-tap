@@ -109,13 +109,30 @@ def _clamp_page(page: int, min_p: int, max_p: int) -> int:
     return max(low, min(high, page))
 
 
+def _is_theory_toc_heading(title: str) -> bool:
+    norm = re.sub(r"\s+", " ", unicodedata.normalize("NFC", title or "")).strip().lower()
+    if not norm:
+        return False
+    return not bool(
+        re.search(
+            r"(?:bài\s+tập\s+cuối\s+chương|ôn\s+tập\s+chương|bài\s+tập\s+ôn\s+tập|"
+            r"hoạt\s+động\s+thực\s+hành\s+(?:và\s+)?trải\s+nghiệm|"
+            r"bai\s+tap\s+cuoi\s+chuong|on\s+tap\s+chuong|bai\s+tap\s+on\s+tap|"
+            r"hoat\s+dong\s+thuc\s+hanh\s+(?:va\s+)?trai\s+nghiem)",
+            norm,
+            flags=re.IGNORECASE,
+        )
+    )
+
+
 def build_ordered_lesson_skeleton(req: CleanSkeletonRequest) -> CleanSkeletonResponse:
     """
     Build deterministic integer-ordered (chapter_index, lesson_index) skeleton from IndexedChapters.
-    Never sorts chapters or lessons alphabetically by string title.
+    Never sorts chapters or lessons alphabetically by string title, and hides end-of-chapter exercises.
     """
+    visible_chapters = [ch for ch in req.chapters if _is_theory_toc_heading(ch.title)]
     ordered_chapters = sorted(
-        list(enumerate(req.chapters, start=1)),
+        list(enumerate(visible_chapters, start=1)),
         key=lambda pair: extract_leading_index(pair[1].title, pair[0]),
     )
 
@@ -123,8 +140,9 @@ def build_ordered_lesson_skeleton(req: CleanSkeletonRequest) -> CleanSkeletonRes
     num_pages = max(1, req.num_pages)
 
     for c_idx, (_orig_c_idx, ch) in enumerate(ordered_chapters, start=1):
+        visible_lessons = [ls for ls in ch.lessons if _is_theory_toc_heading(ls.title)]
         ordered_lessons = sorted(
-            list(enumerate(ch.lessons, start=1)),
+            list(enumerate(visible_lessons, start=1)),
             key=lambda pair: extract_leading_index(pair[1].title, pair[0]),
         )
         for l_idx, (_orig_l_idx, ls) in enumerate(ordered_lessons, start=1):

@@ -493,6 +493,7 @@ def test_generate_with_fallback_stops_on_400_and_rotates_models_on_429(monkeypat
     from config import settings
     from services import ai_client
 
+    ai_client.clear_xkiro_models_cache()
     monkeypatch.setattr(settings, "xkiro_api_key", "TEST_KEY")
     monkeypatch.setattr(settings, "gemini_api_key", "TEST_KEY")
     monkeypatch.setattr(settings, "xkiro_model", "google/gemini-2.5-flash")
@@ -501,6 +502,46 @@ def test_generate_with_fallback_stops_on_400_and_rotates_models_on_429(monkeypat
         return pytypes.SimpleNamespace(
             choices=[pytypes.SimpleNamespace(message=pytypes.SimpleNamespace(content=text))]
         )
+
+    # 0. get_available_xkiro_models() reads data[].id & caches for 1 hour + _build_model_chain() drops missing XKIRO_MODEL
+    http_calls = []
+
+    def fake_httpx_get(url, headers=None, timeout=10.0):
+        http_calls.append(url)
+        return pytypes.SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                "data": [
+                    {"id": "qwen/qwen3.5-plus:free"},
+                    {"id": "qwen/qwen3.8-omni-flash:free"},
+                    {"id": "qwen/qwen3-vl-plus:free"},
+                    {"id": "deepseek/deepseek-v4.1-flash"},
+                    {"id": "google/gemini-4-argon"},
+                    {"id": "openai/gpt-6.1-sol"},
+                ]
+            },
+        )
+
+    monkeypatch.setattr(ai_client.httpx, "get", fake_httpx_get)
+    discovered_1 = ai_client.get_available_xkiro_models()
+    discovered_2 = ai_client.get_available_xkiro_models()
+    assert len(http_calls) == 1
+    assert discovered_1 == discovered_2
+    assert "qwen/qwen3.5-plus:free" in discovered_1
+
+    # Non-existent XKIRO_MODEL ('google/gemini-2.5-flash') is skipped automatically; :free comes before paid fast models
+    chain_text = ai_client._build_model_chain(has_images=False)
+    assert "google/gemini-2.5-flash" not in chain_text
+    assert chain_text[:3] == [
+        "qwen/qwen3.5-plus:free",
+        "qwen/qwen3.8-omni-flash:free",
+        "qwen/qwen3-vl-plus:free",
+    ]
+    assert "deepseek/deepseek-v4.1-flash" in chain_text
+
+    # Vision request prioritizes vision :free models first
+    chain_vision = ai_client._build_model_chain(has_images=True)
+    assert chain_vision[0] == "qwen/qwen3.8-omni-flash:free"
 
     # 1. Immediate stop on 400 Bad Request (called only ONCE)
     called_400 = []
@@ -519,7 +560,7 @@ def test_generate_with_fallback_stops_on_400_and_rotates_models_on_429(monkeypat
     assert exc_400.value.status_code == 400
     assert len(called_400) == 1
 
-    # 2. Automatic switch across FALLBACK_MODELS on 404 & 429
+    # 2. Automatic switch across discovered valid models on 404, 402/403, and 429
     called_fallback = []
 
     class FakeClientFallback:
@@ -529,22 +570,25 @@ def test_generate_with_fallback_stops_on_400_and_rotates_models_on_429(monkeypat
                 def create(**kwargs):
                     model = kwargs["model"]
                     called_fallback.append(model)
-                    if model == "google/gemini-2.5-flash":
+                    if model == "qwen/qwen3.5-plus:free":
                         raise Exception("429 RATE_LIMIT: Quota exceeded")
-                    if model == "deepseek/deepseek-chat":
-                        raise Exception("404 NOT_FOUND: Model temporarily unavailable")
-                    return _fake_completion("OK from openai/gpt-4o-mini")
+                    if model == "qwen/qwen3.8-omni-flash:free":
+                        raise Exception("404 NOT_FOUND: Model unavailable")
+                    if model == "qwen/qwen3-vl-plus:free":
+                        raise Exception("402 PAYMENT_REQUIRED: Higher plan required")
+                    return _fake_completion("OK from deepseek/deepseek-v4.1-flash")
 
     monkeypatch.setattr(ai_client, "get_ai_client", lambda: FakeClientFallback())
     resp = ai_client.generate_with_fallback(["hi"], "sys")
-    assert resp == "OK from openai/gpt-4o-mini"
+    assert resp == "OK from deepseek/deepseek-v4.1-flash"
     assert called_fallback == [
-        "google/gemini-2.5-flash",
-        "deepseek/deepseek-chat",
-        "openai/gpt-4o-mini",
+        "qwen/qwen3.5-plus:free",
+        "qwen/qwen3.8-omni-flash:free",
+        "qwen/qwen3-vl-plus:free",
+        "deepseek/deepseek-v4.1-flash",
     ]
 
-    # 3. Exhausting ALL models returns clear HTTP 429 Vietnamese guidance
+    # 3. Exhausting ALL discovered models returns clear HTTP 429 Vietnamese guidance
     class FakeClientAll429:
         class chat:
             class completions:
@@ -556,7 +600,7 @@ def test_generate_with_fallback_stops_on_400_and_rotates_models_on_429(monkeypat
     with pytest.raises(HTTPException) as exc_all:
         ai_client.generate_with_fallback(["hi"], "sys")
     assert exc_all.value.status_code == 429
-    assert "deepseek/deepseek-chat" in exc_all.value.detail
+    assert "qwen/qwen3.5-plus:free" in exc_all.value.detail
 
     # 4. Structured output uses response_format={"type": "json_object"} (NO response_schema) & Pydantic validation
     class MiniPayload(BaseModel):
@@ -592,6 +636,40 @@ def test_generate_with_fallback_stops_on_400_and_rotates_models_on_429(monkeypat
     raw_block = ai_client.encode_image_bytes(b"pngbytes", mime_type="image/png")
     assert raw_block["type"] == "image_url"
     assert raw_block["image_url"]["url"].startswith("data:image/png;base64,")
+    ai_client.clear_xkiro_models_cache()
+
+
+def test_filter_chapters_and_skeleton_exclude_chapter_end_reviews():
+    from models.schemas import CleanSkeletonRequest
+    from routers.textbook_cleaner import build_ordered_lesson_skeleton
+    from routers.textbook_index import _filter_chapters_for_theory_toc
+
+    chapters = [
+        IndexedChapter(
+            id="ch_1",
+            title="Chương 1: Ứng dụng đạo hàm",
+            lessons=[
+                IndexedLesson(id="ls_1", title="Bài 1: Tính đơn điệu", sections=[]),
+                IndexedLesson(id="ls_2", title="Ôn tập chương I", sections=[]),
+                IndexedLesson(id="ls_3", title="Bài tập cuối chương 1", sections=[]),
+            ],
+        )
+    ]
+    filtered = _filter_chapters_for_theory_toc(chapters)
+    assert len(filtered) == 1
+    assert [ls.title for ls in filtered[0].lessons] == ["Bài 1: Tính đơn điệu"]
+
+    skeleton = build_ordered_lesson_skeleton(
+        CleanSkeletonRequest(
+            textbook_key="toan12",
+            book_title="Toán 12",
+            subject="Toán 12",
+            num_pages=100,
+            page_offset=0,
+            chapters=chapters,
+        )
+    )
+    assert [ls.lesson_title for ls in skeleton.lessons] == ["Bài 1: Tính đơn điệu"]
 
 
 def test_study_guide_extract_file_txt_and_docx():

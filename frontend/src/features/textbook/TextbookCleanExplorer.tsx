@@ -30,7 +30,11 @@ import { CleanMarkdownMath, extractSelectionWithRawLatex } from './CleanMarkdown
 import { FloatingSelectionToolbar } from './FloatingSelectionToolbar';
 import { KnowledgeCart } from './KnowledgeCart';
 import { normalizeVietnameseText } from './pdfUtils';
-import { buildCleanLessonTheorySnippets, sortTheoryBlocks } from './textbookCleanerEngine';
+import {
+  buildCleanLessonTheorySnippets,
+  isTheoryLessonTitle,
+  sortTheoryBlocks,
+} from './textbookCleanerEngine';
 
 export interface ExplorerChapterGroup {
   key: string;
@@ -55,23 +59,11 @@ export interface TextbookCleanExplorerProps {
   onOpenOriginalPdf?: () => void;
 }
 
-const EXCLUDED_THEORY_PATTERNS = [
-  /bài\s+tập\s+cuối\s+chương/i,
-  /bài\s+tập\s+ôn\s+tập/i,
-  /hoạt\s+động\s+thực\s+hành\s+(?:và\s+)?trải\s+nghiệm/i,
-];
-
 /**
- * Pure filter: strictly hides exercise-only / experiential sections from the theory TOC overview.
+ * Pure filter: strictly hides exercise-only / chapter-review / experiential sections from the theory TOC overview.
  */
 export function isTheoryLessonVisible(title: string): boolean {
-  const normalized = (title || '')
-    .normalize('NFC')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!normalized) return false;
-  return !EXCLUDED_THEORY_PATTERNS.some((pattern) => pattern.test(normalized));
+  return isTheoryLessonTitle(title);
 }
 
 export function makeChapterCollapseKey(textbookKey: string, chapterIndex: number): string {

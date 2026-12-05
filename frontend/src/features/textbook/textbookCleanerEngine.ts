@@ -89,6 +89,31 @@ export function detectBrokenMathGlyphs(text: string): boolean {
   return false;
 }
 
+const EXCLUDED_THEORY_TOC_PATTERNS: RegExp[] = [
+  /bài\s+tập\s+cuối\s+chương/i,
+  /ôn\s+tập\s+chương/i,
+  /bài\s+tập\s+ôn\s+tập/i,
+  /hoạt\s+động\s+thực\s+hành\s+(?:và\s+)?trải\s+nghiệm/i,
+  /bai\s+tap\s+cuoi\s+chuong/i,
+  /on\s+tap\s+chuong/i,
+  /bai\s+tap\s+on\s+tap/i,
+  /hoat\s+dong\s+thuc\s+hanh\s+(?:va\s+)?trai\s+nghiem/i,
+];
+
+/**
+ * Pure filter: strictly hides chapter-end exercise / chapter review / experiential sections
+ * from theory lesson lists across /textbook and SelfStudyTopicSelector.
+ */
+export function isTheoryLessonTitle(title: string): boolean {
+  const normalized = (title || '')
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return false;
+  return !EXCLUDED_THEORY_TOC_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
 /**
  * Deterministic client fallback skeleton builder matching the backend's numeric ordering and deterministic IDs.
  */
@@ -98,6 +123,7 @@ export function buildLocalLessonSkeleton(
 ): CleanLessonRecord[] {
   const numPages = Math.max(1, index.num_pages || 100);
   const orderedChapters = index.chapters
+    .filter((ch) => isTheoryLessonTitle(ch.title))
     .map((ch, idx) => ({ ch, orig: idx + 1, key: extractNumericOrder(ch.title, idx + 1) }))
     .sort((a, b) => (a.key[0] !== b.key[0] ? a.key[0] - b.key[0] : a.key[1] - b.key[1]));
 
@@ -105,6 +131,7 @@ export function buildLocalLessonSkeleton(
   orderedChapters.forEach(({ ch }, cZeroIdx) => {
     const cIdx = cZeroIdx + 1;
     const orderedLessons = ch.lessons
+      .filter((ls) => isTheoryLessonTitle(ls.title))
       .map((ls, idx) => ({ ls, orig: idx + 1, key: extractNumericOrder(ls.title, idx + 1) }))
       .sort((a, b) => (a.key[0] !== b.key[0] ? a.key[0] - b.key[0] : a.key[1] - b.key[1]));
 

@@ -19,7 +19,11 @@ import { useAppStore } from '../../store/useAppStore';
 import { useCleanerStore } from '../../store/useCleanerStore';
 import { useTextbookStore } from '../../store/useTextbookStore';
 import type { CleanLessonRecord } from '../../types';
-import { buildCleanLessonTheorySnippets, sortTheoryBlocks } from './textbookCleanerEngine';
+import {
+  buildCleanLessonTheorySnippets,
+  isTheoryLessonTitle,
+  sortTheoryBlocks,
+} from './textbookCleanerEngine';
 
 export const CleanNotebookView: React.FC = () => {
   const { navigateTo, setMobileSgkDrawerOpen } = useAppStore();
@@ -48,7 +52,16 @@ export const CleanNotebookView: React.FC = () => {
     }
   }, [textbookIndex, orderedIds.length, skeletonLoading, initializeNotebookFromIndex]);
 
-  // Group strictly in orderedIds order (which is sorted numerically by chapter_index, lesson_index)
+  const visibleOrderedIds = useMemo(
+    () =>
+      orderedIds.filter((id) => {
+        const ls = lessonsMap[id];
+        return Boolean(ls && isTheoryLessonTitle(ls.chapter_title) && isTheoryLessonTitle(ls.lesson_title));
+      }),
+    [orderedIds, lessonsMap]
+  );
+
+  // Group strictly in visibleOrderedIds order (sorted numerically by chapter_index, lesson_index)
   const chapterGroups = useMemo(() => {
     const groups: Array<{
       chapterIndex: number;
@@ -57,7 +70,7 @@ export const CleanNotebookView: React.FC = () => {
     }> = [];
     const seen = new Map<number, (typeof groups)[number]>();
 
-    orderedIds.forEach((id) => {
+    visibleOrderedIds.forEach((id) => {
       const ls = lessonsMap[id];
       if (!ls) return;
       let grp = seen.get(ls.chapter_index);
@@ -73,24 +86,24 @@ export const CleanNotebookView: React.FC = () => {
       grp.lessons.push(ls);
     });
     return groups;
-  }, [orderedIds, lessonsMap]);
+  }, [visibleOrderedIds, lessonsMap]);
 
   const stats = useMemo(() => {
     let done = 0;
     let processing = 0;
     let error = 0;
-    orderedIds.forEach((id) => {
+    visibleOrderedIds.forEach((id) => {
       const st = lessonsMap[id]?.status;
       if (st === 'done') done += 1;
       else if (st === 'processing') processing += 1;
       else if (st === 'error') error += 1;
     });
-    return { total: orderedIds.length, done, processing, error };
-  }, [orderedIds, lessonsMap]);
+    return { total: visibleOrderedIds.length, done, processing, error };
+  }, [visibleOrderedIds, lessonsMap]);
 
   const activeLesson =
-    (selectedLessonId ? lessonsMap[selectedLessonId] : null) ||
-    (orderedIds[0] ? lessonsMap[orderedIds[0]] : null) ||
+    (selectedLessonId && visibleOrderedIds.includes(selectedLessonId) ? lessonsMap[selectedLessonId] : null) ||
+    (visibleOrderedIds[0] ? lessonsMap[visibleOrderedIds[0]] : null) ||
     null;
 
   const sortedTheoryBlocks = useMemo(
