@@ -11,9 +11,16 @@ load_dotenv(_ROOT_DIR / ".env")
 load_dotenv(_BACKEND_DIR / ".env", override=True)
 
 
+DEFAULT_ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://studysgkthd.vercel.app",
+]
+
+
 def _parse_origins(raw: str) -> List[str]:
-    items = [origin.strip() for origin in raw.split(",") if origin.strip()]
-    return items or ["http://localhost:5173", "http://127.0.0.1:5173"]
+    items = [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip()]
+    return items or list(DEFAULT_ALLOWED_ORIGINS)
 
 
 class Settings:
@@ -29,7 +36,10 @@ class Settings:
             or "gemini-3.1-flash-live-preview"
         )
         self.allowed_origins: List[str] = _parse_origins(
-            os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+            os.getenv(
+                "ALLOWED_ORIGINS",
+                ",".join(DEFAULT_ALLOWED_ORIGINS),
+            )
         )
         self.supabase_url: str = (
             os.getenv("SUPABASE_URL", "").strip()

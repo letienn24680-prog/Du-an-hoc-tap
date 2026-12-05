@@ -11,6 +11,16 @@ client = TestClient(app)
 
 
 def test_health_and_cors():
+    from config import _parse_origins
+
+    default_origins = _parse_origins("")
+    assert "http://localhost:5173" in default_origins
+    assert "https://studysgkthd.vercel.app" in default_origins
+
+    render_res = client.get("/health", headers={"Origin": "https://studysgkthd.vercel.app"})
+    assert render_res.status_code == 200
+    assert render_res.json() == {"status": "ok"}
+
     res = client.get("/api/health", headers={"Origin": "http://localhost:5173"})
     assert res.status_code == 200
     body = res.json()

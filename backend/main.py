@@ -1,7 +1,8 @@
+import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from config import settings
+from config import DEFAULT_ALLOWED_ORIGINS, _parse_origins, settings
 from routers import checkpoints, exam, live_token, studio, textbook_cleaner, textbook_index, tutor
 
 app = FastAPI(
@@ -10,9 +11,13 @@ app = FastAPI(
     description="Backend proxy bảo mật API key Gemini cho ứng dụng ôn tập SGK StudySGK AI.",
 )
 
+allowed_origins = _parse_origins(
+    os.getenv("ALLOWED_ORIGINS", ",".join(settings.allowed_origins or DEFAULT_ALLOWED_ORIGINS))
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.allowed_origins,
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -25,6 +30,11 @@ app.include_router(studio.router)
 app.include_router(textbook_index.router)
 app.include_router(textbook_cleaner.router)
 app.include_router(checkpoints.router)
+
+
+@app.get("/health")
+def render_health_check():
+    return {"status": "ok"}
 
 
 @app.get("/api/health")
