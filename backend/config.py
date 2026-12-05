@@ -29,11 +29,23 @@ class Settings:
     """
 
     def __init__(self) -> None:
-        self.gemini_api_key: str = os.getenv("GEMINI_API_KEY", "").strip()
-        self.gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+        self.xkiro_api_key: str = (
+            os.getenv("XKIRO_API_KEY", "").strip()
+            or os.getenv("GEMINI_API_KEY", "").strip()
+        )
+        self.xkiro_base_url: str = (
+            os.getenv("XKIRO_BASE_URL", "https://api.xkiro.com/v1").strip().rstrip("/")
+            or "https://api.xkiro.com/v1"
+        )
+        self.xkiro_model: str = (
+            os.getenv("XKIRO_MODEL", "google/gemini-2.5-flash").strip()
+            or "google/gemini-2.5-flash"
+        )
+        # Backward-compatible aliases so existing tests/health callers continue working cleanly
+        self.gemini_api_key: str = self.xkiro_api_key
+        self.gemini_model: str = self.xkiro_model
         self.gemini_live_model: str = (
-            os.getenv("GEMINI_LIVE_MODEL", "gemini-2.5-flash-native-audio-preview-09-2025").strip()
-            or "gemini-2.5-flash-native-audio-preview-09-2025"
+            os.getenv("GEMINI_LIVE_MODEL", "").strip() or self.xkiro_model
         )
         self.allowed_origins: List[str] = _parse_origins(
             os.getenv(
@@ -59,6 +71,14 @@ class Settings:
             raw_req_auth in ("1", "true", "yes")
             or bool(self.supabase_url and self.supabase_anon_key)
         )
+
+    @property
+    def ai_api_key(self) -> str:
+        return (self.xkiro_api_key or self.gemini_api_key).strip()
+
+    @property
+    def ai_configured(self) -> bool:
+        return bool(self.ai_api_key)
 
     @property
     def supabase_configured(self) -> bool:

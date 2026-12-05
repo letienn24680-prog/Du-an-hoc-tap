@@ -17,7 +17,7 @@ from routers import (
 app = FastAPI(
     title="StudySGK AI Backend Proxy",
     version="1.0.0",
-    description="Backend proxy bảo mật API key Gemini cho ứng dụng ôn tập SGK StudySGK AI.",
+    description="Backend proxy bảo mật API key xKiro cho ứng dụng ôn tập SGK StudySGK AI.",
 )
 
 allowed_origins = _parse_origins(
@@ -49,8 +49,12 @@ def render_health_check():
 
 @app.get("/api/health")
 def health_check():
+    configured = settings.ai_configured
     return {
         "status": "ok",
-        "gemini_configured": bool(settings.gemini_api_key),
+        "ai_provider": "xkiro",
+        "ai_model": settings.xkiro_model,
+        "ai_configured": configured,
+        "gemini_configured": configured,
         "allowed_origins": settings.allowed_origins,
     }

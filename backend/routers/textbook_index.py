@@ -35,7 +35,7 @@ from routers.textbook_cleaner import (
     build_ordered_lesson_skeleton,
     sanitize_extracted_lesson,
 )
-from services.gemini_client import decode_data_url_image, generate_structured
+from services.ai_client import decode_data_url_image, generate_structured
 
 router = APIRouter(prefix="/api/textbook", tags=["textbook"])
 

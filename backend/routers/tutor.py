@@ -8,7 +8,7 @@ from fastapi.responses import StreamingResponse
 from core.auth import AuthenticatedUser, get_current_user
 
 from models.schemas import TutorChatRequest, TutorChatResponse
-from services.gemini_client import build_multimodal_parts, decode_data_url_image, generate_structured
+from services.ai_client import build_multimodal_parts, decode_data_url_image, generate_structured
 
 router = APIRouter(prefix="/api/tutor", tags=["tutor"])
 

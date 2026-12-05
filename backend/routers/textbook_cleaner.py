@@ -16,7 +16,7 @@ from models.schemas import (
     FormulaCard,
     TheoryBlock,
 )
-from services.gemini_client import decode_data_url_image, generate_structured
+from services.ai_client import decode_data_url_image, generate_structured
 
 router = APIRouter(prefix="/api/cleaner", tags=["textbook-cleaner"])
 

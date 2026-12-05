@@ -5,7 +5,7 @@ from main import app
 from models.schemas import IndexedChapter, IndexedLesson, IndexedSection, PageTextItem
 from routers.studio import count_meaningful_words, sanitize_mermaid_code
 from routers.textbook_index import compute_verified_page_offset, normalize_vietnamese_command
-from services.gemini_client import clean_json_text
+from services.ai_client import clean_json_text
 
 client = TestClient(app)
 
@@ -83,6 +83,7 @@ def test_sanitize_mermaid_code_quotes_and_strips_fences():
 def test_live_token_never_leaks_gemini_api_key(monkeypatch):
     from config import settings
 
+    monkeypatch.setattr(settings, "xkiro_api_key", "SECRET_DUMMY_KEY_12345")
     monkeypatch.setattr(settings, "gemini_api_key", "SECRET_DUMMY_KEY_12345")
     res = client.post("/api/live/token", json={"mode": "socratic", "subject": "Toán 12"})
     assert res.status_code == 200
@@ -91,6 +92,8 @@ def test_live_token_never_leaks_gemini_api_key(monkeypatch):
     payload = res.json()
     assert "ws_session_token" in payload
     assert payload["ws_path"] == "/api/live/ws"
+    assert payload["transport_hint"] == "standard_voice"
+    assert payload["gemini_configured"] is True
 
 
 def test_normalize_vietnamese_command_numbers():
@@ -453,7 +456,7 @@ def test_validate_exam_matrix_and_short_answer_constraints():
 
 def test_clean_gemini_schema_removes_additional_properties_and_exam_schema_clean():
     from models.schemas import ExamGenerateResponse
-    from services.gemini_client import clean_gemini_schema
+    from services.ai_client import clean_schema_for_prompt
 
     dirty = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -468,74 +471,127 @@ def test_clean_gemini_schema_removes_additional_properties_and_exam_schema_clean
             }
         },
     }
-    cleaned = clean_gemini_schema(dirty)
+    cleaned = clean_schema_for_prompt(dirty)
     serialized = json.dumps(cleaned)
     assert "additionalProperties" not in serialized
     assert "additional_properties" not in serialized
     assert "$schema" not in serialized
     assert '"title"' not in serialized
 
-    exam_schema = clean_gemini_schema(ExamGenerateResponse.model_json_schema())
+    exam_schema = clean_schema_for_prompt(ExamGenerateResponse.model_json_schema())
     exam_serialized = json.dumps(exam_schema)
     assert "additionalProperties" not in exam_serialized
     assert "additional_properties" not in exam_serialized
 
 
 def test_generate_with_fallback_stops_on_400_and_rotates_models_on_429(monkeypatch):
+    import base64
     import types as pytypes
     import pytest
     from fastapi import HTTPException
+    from pydantic import BaseModel
     from config import settings
-    from services import gemini_client
+    from services import ai_client
 
+    monkeypatch.setattr(settings, "xkiro_api_key", "TEST_KEY")
     monkeypatch.setattr(settings, "gemini_api_key", "TEST_KEY")
-    monkeypatch.setattr(settings, "gemini_model", "gemini-3.5-flash")
+    monkeypatch.setattr(settings, "xkiro_model", "google/gemini-2.5-flash")
 
-    # 1. Immediate stop on 400 INVALID_ARGUMENT (called only ONCE)
+    def _fake_completion(text: str):
+        return pytypes.SimpleNamespace(
+            choices=[pytypes.SimpleNamespace(message=pytypes.SimpleNamespace(content=text))]
+        )
+
+    # 1. Immediate stop on 400 Bad Request (called only ONCE)
     called_400 = []
 
     class FakeClient400:
-        class models:
-            @staticmethod
-            def generate_content(model, contents, config):
-                called_400.append(model)
-                raise Exception("400 INVALID_ARGUMENT: Unknown name 'additional_properties'")
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kwargs):
+                    called_400.append(kwargs["model"])
+                    raise Exception("400 INVALID_ARGUMENT: Malformed prompt payload")
 
-    monkeypatch.setattr(gemini_client, "get_gemini_client", lambda: FakeClient400())
+    monkeypatch.setattr(ai_client, "get_ai_client", lambda: FakeClient400())
     with pytest.raises(HTTPException) as exc_400:
-        gemini_client.generate_with_fallback(["hi"], "sys")
+        ai_client.generate_with_fallback(["hi"], "sys")
     assert exc_400.value.status_code == 400
     assert len(called_400) == 1
 
-    # 2. Automatic switch across MODEL_FALLBACK_CHAIN on 429 RESOURCE_EXHAUSTED
-    called_429 = []
+    # 2. Automatic switch across FALLBACK_MODELS on 404 & 429
+    called_fallback = []
 
-    class FakeClient429Fallback:
-        class models:
-            @staticmethod
-            def generate_content(model, contents, config):
-                called_429.append(model)
-                if model == "gemini-2.5-flash":
-                    raise Exception("429 RESOURCE_EXHAUSTED: Quota exceeded")
-                return pytypes.SimpleNamespace(text="OK from fallback")
+    class FakeClientFallback:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kwargs):
+                    model = kwargs["model"]
+                    called_fallback.append(model)
+                    if model == "google/gemini-2.5-flash":
+                        raise Exception("429 RATE_LIMIT: Quota exceeded")
+                    if model == "deepseek/deepseek-chat":
+                        raise Exception("404 NOT_FOUND: Model temporarily unavailable")
+                    return _fake_completion("OK from openai/gpt-4o-mini")
 
-    monkeypatch.setattr(gemini_client, "get_gemini_client", lambda: FakeClient429Fallback())
-    resp = gemini_client.generate_with_fallback(["hi"], "sys")
-    assert resp.text == "OK from fallback"
-    assert called_429 == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    monkeypatch.setattr(ai_client, "get_ai_client", lambda: FakeClientFallback())
+    resp = ai_client.generate_with_fallback(["hi"], "sys")
+    assert resp == "OK from openai/gpt-4o-mini"
+    assert called_fallback == [
+        "google/gemini-2.5-flash",
+        "deepseek/deepseek-chat",
+        "openai/gpt-4o-mini",
+    ]
 
     # 3. Exhausting ALL models returns clear HTTP 429 Vietnamese guidance
     class FakeClientAll429:
-        class models:
-            @staticmethod
-            def generate_content(model, contents, config):
-                raise Exception("429 RESOURCE_EXHAUSTED")
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kwargs):
+                    raise Exception("429 RESOURCE_EXHAUSTED")
 
-    monkeypatch.setattr(gemini_client, "get_gemini_client", lambda: FakeClientAll429())
+    monkeypatch.setattr(ai_client, "get_ai_client", lambda: FakeClientAll429())
     with pytest.raises(HTTPException) as exc_all:
-        gemini_client.generate_with_fallback(["hi"], "sys")
+        ai_client.generate_with_fallback(["hi"], "sys")
     assert exc_all.value.status_code == 429
-    assert "gemini-2.5-flash-lite" in exc_all.value.detail
+    assert "deepseek/deepseek-chat" in exc_all.value.detail
+
+    # 4. Structured output uses response_format={"type": "json_object"} (NO response_schema) & Pydantic validation
+    class MiniPayload(BaseModel):
+        topic: str
+        formula: str
+
+    captured_kwargs = {}
+
+    class FakeClientStructured:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kwargs):
+                    captured_kwargs.update(kwargs)
+                    return _fake_completion(
+                        '```json\n{"topic": "Tích phân", "formula": "\\\\frac{1}{2}"}\n```'
+                    )
+
+    monkeypatch.setattr(ai_client, "get_ai_client", lambda: FakeClientStructured())
+    parsed = ai_client.generate_structured(["Đề bài"], "Bạn là AI", MiniPayload)
+    assert parsed.topic == "Tích phân"
+    assert "\\frac{1}{2}" in parsed.formula
+    assert captured_kwargs.get("response_format") == {"type": "json_object"}
+    assert "response_schema" not in captured_kwargs
+
+    # 5. OpenAI image_url multimodal formatting
+    sample_b64 = base64.b64encode(b"fakejpegdata").decode("ascii")
+    img_block = ai_client.decode_data_url_image(f"data:image/jpeg;base64,{sample_b64}")
+    assert img_block == {
+        "type": "image_url",
+        "image_url": {"url": f"data:image/jpeg;base64,{sample_b64}"},
+    }
+    raw_block = ai_client.encode_image_bytes(b"pngbytes", mime_type="image/png")
+    assert raw_block["type"] == "image_url"
+    assert raw_block["image_url"]["url"].startswith("data:image/png;base64,")
 
 
 def test_study_guide_extract_file_txt_and_docx():

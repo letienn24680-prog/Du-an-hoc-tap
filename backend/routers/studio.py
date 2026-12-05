@@ -14,7 +14,7 @@ from models.schemas import (
     MindmapRequest,
     MindmapResponse,
 )
-from services.gemini_client import build_multimodal_parts, generate_structured
+from services.ai_client import build_multimodal_parts, generate_structured
 
 router = APIRouter(prefix="/api/studio", tags=["studio"])
 

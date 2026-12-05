@@ -1,4 +1,3 @@
-import asyncio
 import base64
 import hashlib
 import hmac
@@ -7,8 +6,6 @@ import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
-from google import genai
-from google.genai import types
 from pydantic import BaseModel, Field
 
 from config import settings
@@ -107,7 +104,7 @@ def _build_live_system_instruction(
             f"- {item.id}: {item.chapter_title} > {item.lesson_title} > {item.title} (tr.{item.printed_page_start})"
             for item in compact_toc[:40]
         ]
-        toc_block = "\nMỤC LỤC SÁCH (dùng với tool `jump_to_textbook_section` khi HS muốn chuyển bài/trang):\n" + "\n".join(toc_lines)
+        toc_block = "\nMỤC LỤC SÁCH:\n" + "\n".join(toc_lines)
 
     lang_rule = build_voice_language_rule(subject)
     return (
@@ -120,45 +117,10 @@ def _build_live_system_instruction(
         "\"Hiện tại trong hệ thống không có nội dung này. Bạn có thể mở mục Sách Giáo Khoa để tải file PDF sách tương ứng lên nhé.\"\n"
         "QUY TẮC GIỌNG NÓI: Khi nói thành tiếng, TUYỆT ĐỐI KHÔNG đọc ký hiệu LaTeX như 'backslash frac', 'đô la', 'mũ'. "
         "Hãy chuyển mọi công thức sang lời nói tiếng Việt tự nhiên (ví dụ: 'x bình phương cộng hai x', 'phân số a trên b').\n"
-        "CHUYỂN BÀI RẢNH TAY: Khi học sinh bảo chuyển sang mục/bài/trang khác trong lúc nói chuyện, HÃY GỌI NGAY tool `jump_to_textbook_section`.\n"
         f"{catalog_block}"
         f"NGỮ CẢNH SGK:\n{ctx_block}"
         f"{toc_block}"
     )
-
-
-def _live_tools() -> List[types.Tool]:
-    return [
-        types.Tool(
-            function_declarations=[
-                types.FunctionDeclaration(
-                    name="jump_to_textbook_section",
-                    description=(
-                        "Lật trình xem PDF SGK tới đúng bài, mục, hoặc số trang mà học sinh yêu cầu "
-                        "khi đang trò chuyện thoại trực tiếp, đồng thời nạp ngữ cảnh bài mới."
-                    ),
-                    parameters=types.Schema(
-                        type=types.Type.OBJECT,
-                        properties={
-                            "query": types.Schema(
-                                type=types.Type.STRING,
-                                description="Tên bài/mục hoặc câu yêu cầu chuyển trang của học sinh",
-                            ),
-                            "target_section_id": types.Schema(
-                                type=types.Type.STRING,
-                                description="ID mục lục khớp nhất nếu biết",
-                            ),
-                            "printed_page": types.Schema(
-                                type=types.Type.INTEGER,
-                                description="Số trang sách in nếu học sinh nêu cụ thể",
-                            ),
-                        },
-                        required=["query"],
-                    ),
-                )
-            ]
-        )
-    ]
 
 
 @router.post("/token", response_model=LiveTokenResponse)
@@ -166,7 +128,10 @@ def issue_live_token(
     req: LiveTokenRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> LiveTokenResponse:
-    """Issue a short-lived ephemeral/session token scoped strictly to `(user.user_id, session_id)` without exposing GEMINI_API_KEY."""
+    """
+    Issue a short-lived signed voice session token scoped to `(user.user_id, session_id)` without
+    exposing `XKIRO_API_KEY` or `GEMINI_API_KEY`. Uses `standard_voice` routed cleanly through `/api/tutor/chat` (xKiro API).
+    """
     now = int(time.time())
     expires_at = now + 15 * 60
 
@@ -189,57 +154,23 @@ def issue_live_token(
         }
     )
 
-    if not settings.gemini_api_key:
-        return LiveTokenResponse(
-            transport_hint="standard_voice",
-            ephemeral_token=None,
-            ws_session_token=ws_session_token,
-            ws_path="/api/live/ws",
-            model=settings.gemini_live_model,
-            expires_at=expires_at,
-            gemini_configured=False,
-        )
-
-    ephemeral_token: Optional[str] = None
-    transport_hint = "proxy"
-    try:
-        client = genai.Client(
-            api_key=settings.gemini_api_key,
-            http_options={"api_version": "v1alpha"},
-        )
-        auth_tokens = getattr(client, "auth_tokens", None)
-        if auth_tokens is not None and hasattr(auth_tokens, "create"):
-            token_obj = auth_tokens.create(
-                config={
-                    "uses": 3,
-                    "expire_time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expires_at)),
-                    "new_session_expire_time": time.strftime(
-                        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 120)
-                    ),
-                }
-            )
-            token_name = getattr(token_obj, "name", None)
-            if isinstance(token_name, str) and token_name and token_name != settings.gemini_api_key:
-                ephemeral_token = token_name
-                transport_hint = "ephemeral"
-    except Exception:
-        ephemeral_token = None
-        transport_hint = "proxy"
-
     return LiveTokenResponse(
-        transport_hint=transport_hint,
-        ephemeral_token=ephemeral_token,
+        transport_hint="standard_voice",
+        ephemeral_token=None,
         ws_session_token=ws_session_token,
         ws_path="/api/live/ws",
-        model=settings.gemini_live_model,
+        model=settings.xkiro_model,
         expires_at=expires_at,
-        gemini_configured=True,
+        gemini_configured=settings.ai_configured,
     )
 
 
 @router.websocket("/ws")
 async def live_audio_proxy(websocket: WebSocket) -> None:
-    """Backend WebSocket proxy to Gemini Live API with jump_to_textbook_section tool calling."""
+    """
+    WebSocket fallback notice endpoint: xKiro uses OpenAI Chat Completions (no Gemini Live bidirectional audio),
+    so clients automatically run Standard Voice (Web Speech + /api/tutor/chat via xKiro API).
+    """
     token = websocket.query_params.get("token", "")
     claims = _verify_ws_token(token)
     if not claims:
@@ -247,142 +178,18 @@ async def live_audio_proxy(websocket: WebSocket) -> None:
         return
 
     await websocket.accept()
-    if not settings.gemini_api_key:
+    try:
         await websocket.send_json(
             {
-                "type": "error",
-                "message": "Máy chủ chưa cấu hình GEMINI_API_KEY. Đang chuyển sang chế độ thoại dự phòng.",
+                "type": "fallback",
+                "transport_hint": "standard_voice",
+                "message": "Máy chủ đang sử dụng xKiro API; phiên thoại tự động dùng chế độ thoại chuẩn qua /api/tutor/chat.",
             }
         )
-        await websocket.close(code=1011)
-        return
-
-    client = genai.Client(
-        api_key=settings.gemini_api_key,
-        http_options={"api_version": "v1alpha"},
-    )
-    live_config = types.LiveConnectConfig(
-        response_modalities=[types.Modality.AUDIO],
-        tools=_live_tools(),
-        system_instruction=types.Content(
-            parts=[types.Part.from_text(text=claims.get("instruction", ""))]
-        ),
-    )
-
-    try:
-        async with client.aio.live.connect(
-            model=settings.gemini_live_model,
-            config=live_config,
-        ) as session:
-            await websocket.send_json({"type": "ready", "model": settings.gemini_live_model})
-
-            async def forward_from_client() -> None:
-                while True:
-                    msg = await websocket.receive()
-                    if msg.get("type") == "websocket.disconnect":
-                        break
-                    if msg.get("bytes"):
-                        await session.send_realtime_input(
-                            audio=types.Blob(
-                                data=msg["bytes"],
-                                mime_type="audio/pcm;rate=16000",
-                            )
-                        )
-                    elif msg.get("text"):
-                        data = json.loads(msg["text"])
-                        kind = data.get("type")
-                        if kind == "audio" and data.get("data"):
-                            pcm = base64.b64decode(data["data"])
-                            await session.send_realtime_input(
-                                audio=types.Blob(data=pcm, mime_type="audio/pcm;rate=16000")
-                            )
-                        elif kind in ("text", "context_update") and data.get("text"):
-                            await session.send_client_content(
-                                turns=types.Content(
-                                    role="user",
-                                    parts=[types.Part.from_text(text=str(data["text"]))],
-                                ),
-                                turn_complete=True,
-                            )
-                        elif kind == "tool_response" and data.get("call_id"):
-                            await session.send_tool_response(
-                                function_responses=[
-                                    types.FunctionResponse(
-                                        id=str(data["call_id"]),
-                                        name=str(data.get("name") or "jump_to_textbook_section"),
-                                        response=data.get("result") or {"ok": True},
-                                    )
-                                ]
-                            )
-
-            async def forward_from_gemini() -> None:
-                async for response in session.receive():
-                    tool_call = getattr(response, "tool_call", None)
-                    if tool_call and getattr(tool_call, "function_calls", None):
-                        calls_payload = []
-                        for fc in tool_call.function_calls:
-                            calls_payload.append(
-                                {
-                                    "id": getattr(fc, "id", ""),
-                                    "name": getattr(fc, "name", ""),
-                                    "args": dict(getattr(fc, "args", {}) or {}),
-                                }
-                            )
-                        if calls_payload:
-                            await websocket.send_json(
-                                {"type": "tool_call", "calls": calls_payload}
-                            )
-
-                    server_content = getattr(response, "server_content", None)
-                    if not server_content:
-                        continue
-                    if getattr(server_content, "interrupted", False):
-                        await websocket.send_json({"type": "interrupted"})
-                    model_turn = getattr(server_content, "model_turn", None)
-                    if model_turn and getattr(model_turn, "parts", None):
-                        for part in model_turn.parts:
-                            inline = getattr(part, "inline_data", None)
-                            if inline and getattr(inline, "data", None):
-                                b64_audio = base64.b64encode(inline.data).decode("ascii")
-                                await websocket.send_json(
-                                    {
-                                        "type": "audio",
-                                        "mime_type": getattr(inline, "mime_type", "audio/pcm;rate=24000"),
-                                        "data": b64_audio,
-                                    }
-                                )
-                            text_val = getattr(part, "text", None)
-                            if text_val:
-                                await websocket.send_json({"type": "text", "text": text_val})
-                    if getattr(server_content, "turn_complete", False):
-                        await websocket.send_json({"type": "turn_complete"})
-
-            client_task = asyncio.create_task(forward_from_client())
-            gemini_task = asyncio.create_task(forward_from_gemini())
-            done, pending = await asyncio.wait(
-                [client_task, gemini_task],
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            for task in pending:
-                task.cancel()
-            for task in done:
-                exc = task.exception()
-                if exc and not isinstance(exc, WebSocketDisconnect):
-                    raise exc
     except WebSocketDisconnect:
-        pass
-    except Exception as exc:
-        try:
-            await websocket.send_json(
-                {
-                    "type": "error",
-                    "message": f"Phiên Live Audio gặp sự cố kết nối: {exc}",
-                }
-            )
-        except Exception:
-            pass
+        return
     finally:
         try:
-            await websocket.close()
+            await websocket.close(code=1000)
         except Exception:
             pass

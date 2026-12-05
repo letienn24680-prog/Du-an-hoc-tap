@@ -6,11 +6,10 @@ from typing import Any, List
 
 import fitz
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from google.genai import types
 
 from core.auth import AuthenticatedUser, get_current_user
 from models.schemas import StudyGuideFileExtractResponse
-from services.gemini_client import generate_with_fallback
+from services.ai_client import encode_image_bytes, generate_with_fallback
 
 router = APIRouter(prefix="/api/study-guide", tags=["study-guide"])
 
@@ -48,14 +47,15 @@ def _extract_image_parts_with_gemini_ocr(
     parts: List[Any],
     prompt_header: str,
 ) -> str:
-    response = generate_with_fallback(
+    raw_output = generate_with_fallback(
         prompt_parts=[prompt_header] + parts,
         system_instruction=_OCR_SYSTEM_INSTRUCTION,
-        response_schema=None,
+        response_format_json=False,
         temperature=0.1,
         max_output_tokens=16384,
     )
-    text = unicodedata.normalize("NFC", (getattr(response, "text", None) or "")).strip()
+    raw_str = raw_output if isinstance(raw_output, str) else (getattr(raw_output, "text", None) or "")
+    text = unicodedata.normalize("NFC", raw_str).strip()
     if not text:
         raise HTTPException(
             status_code=422,
@@ -143,14 +143,14 @@ async def extract_study_guide_file(
                     char_count=len(combined),
                 )
 
-            # Scanned PDF: render up to 8 pages for Gemini Vision OCR
+            # Scanned PDF: render up to 8 pages for xKiro Vision OCR
             img_parts: List[Any] = []
             matrix = fitz.Matrix(1.6, 1.6)
             for idx in range(min(total_pages, 8)):
                 pix = doc.load_page(idx).get_pixmap(matrix=matrix, alpha=False)
                 img_parts.append(f"Trang {idx + 1}:")
                 img_parts.append(
-                    types.Part.from_bytes(data=pix.tobytes("jpeg"), mime_type="image/jpeg")
+                    encode_image_bytes(pix.tobytes("jpeg"), mime_type="image/jpeg")
                 )
 
             ocr_text = _extract_image_parts_with_gemini_ocr(
@@ -160,13 +160,13 @@ async def extract_study_guide_file(
             return StudyGuideFileExtractResponse(
                 filename=filename,
                 extracted_text=ocr_text,
-                method="gemini_vision_ocr",
+                method="xkiro_vision_ocr",
                 char_count=len(ocr_text),
             )
         finally:
             doc.close()
 
-    # 4. Image files (.png, .jpg, .jpeg, .webp) -> Gemini Vision OCR
+    # 4. Image files (.png, .jpg, .jpeg, .webp) -> xKiro Vision OCR
     mime_type = (file.content_type or "").lower()
     if lower_name.endswith((".png", ".jpg", ".jpeg", ".webp")) or mime_type.startswith("image/"):
         resolved_mime = (
@@ -179,13 +179,13 @@ async def extract_study_guide_file(
             else "image/jpeg"
         )
         ocr_text = _extract_image_parts_with_gemini_ocr(
-            [types.Part.from_bytes(data=raw_bytes, mime_type=resolved_mime)],
+            [encode_image_bytes(raw_bytes, mime_type=resolved_mime)],
             f"Hãy đọc và chép lại nguyên văn 100% toàn bộ nội dung trong ảnh đề cương '{filename}' (chuyển công thức về KaTeX $...$):",
         )
         return StudyGuideFileExtractResponse(
             filename=filename,
             extracted_text=ocr_text,
-            method="gemini_vision_ocr",
+            method="xkiro_vision_ocr",
             char_count=len(ocr_text),
         )
 

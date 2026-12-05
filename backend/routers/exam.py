@@ -22,7 +22,7 @@ from services.exam_matrix import (
     resolve_subject_key,
     validate_exam_matrix,
 )
-from services.gemini_client import build_multimodal_parts, decode_data_url_image, generate_structured
+from services.ai_client import build_multimodal_parts, decode_data_url_image, generate_structured
 
 router = APIRouter(prefix="/api/exam", tags=["exam"])
 
