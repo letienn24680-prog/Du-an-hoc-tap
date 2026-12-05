@@ -1,6 +1,11 @@
 import { create } from 'zustand';
 import { readStorageJson, removeStorageKey, STORAGE_KEYS, writeStorageJson } from '../lib/storage';
-import type { QuestionTutorContext, TutorMessage, WhiteboardEntry } from '../types';
+import type {
+  QuestionTutorContext,
+  TutorMessage,
+  TutorStudyStyle,
+  WhiteboardEntry,
+} from '../types';
 
 export type TutorMode = 'socratic' | 'direct';
 export type VoiceTransportMode = 'live_audio' | 'standard_voice';
@@ -15,6 +20,7 @@ interface TutorState {
   messages: TutorMessage[];
   whiteboard: WhiteboardEntry[];
   mode: TutorMode;
+  studyStyle: TutorStudyStyle;
   voiceTransport: VoiceTransportMode;
   autoLockMicDuringSpeech: boolean;
   questionContext: QuestionTutorContext | null;
@@ -22,6 +28,7 @@ interface TutorState {
   addMessage: (msg: Omit<TutorMessage, 'id' | 'createdAt'>) => void;
   addWhiteboardEntry: (title: string, content: string) => void;
   setMode: (mode: TutorMode) => void;
+  setStudyStyle: (style: TutorStudyStyle) => void;
   setVoiceTransport: (transport: VoiceTransportMode) => void;
   setAutoLockMicDuringSpeech: (enabled: boolean) => void;
   setQuestionContext: (ctx: QuestionTutorContext | null) => void;
@@ -40,6 +47,7 @@ export const useTutorStore = create<TutorState>((set, get) => ({
   messages: initialPersisted.messages,
   whiteboard: initialPersisted.whiteboard,
   mode: initialPersisted.mode || 'socratic',
+  studyStyle: 'step_by_step_socratic',
   voiceTransport: 'live_audio',
   autoLockMicDuringSpeech: true,
   questionContext: null,
@@ -85,6 +93,8 @@ export const useTutorStore = create<TutorState>((set, get) => ({
     });
   },
 
+  setStudyStyle: (studyStyle) => set({ studyStyle }),
+
   setVoiceTransport: (voiceTransport) => set({ voiceTransport }),
   setAutoLockMicDuringSpeech: (autoLockMicDuringSpeech) => set({ autoLockMicDuringSpeech }),
   setQuestionContext: (questionContext) => set({ questionContext }),
@@ -118,6 +128,7 @@ export const useTutorStore = create<TutorState>((set, get) => ({
       messages: [],
       whiteboard: [],
       mode: 'socratic',
+      studyStyle: 'step_by_step_socratic',
       voiceTransport: 'live_audio',
       autoLockMicDuringSpeech: true,
       questionContext: null,

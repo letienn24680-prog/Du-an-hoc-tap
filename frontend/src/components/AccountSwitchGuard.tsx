@@ -16,6 +16,7 @@ import { useCheckpointStore } from '../store/useCheckpointStore';
 import { useCleanerStore } from '../store/useCleanerStore';
 import { useExamStore } from '../store/useExamStore';
 import { useProgressStore } from '../store/useProgressStore';
+import { useSelfStudyStore } from '../store/useSelfStudyStore';
 import { useStudioStore } from '../store/useStudioStore';
 import { useTextbookStore } from '../store/useTextbookStore';
 import { useTutorStore } from '../store/useTutorStore';
@@ -33,6 +34,7 @@ function wipeClientStateForSwitch() {
   useStudioStore.getState().resetStore();
   useProgressStore.getState().resetStore();
   useCheckpointStore.getState().resetStore();
+  useSelfStudyStore.getState().resetStore();
 }
 
 async function restoreWorkspaceStateFromCloud(userId: string) {
@@ -80,7 +82,11 @@ export const AccountSwitchGuard: React.FC<{ children: React.ReactNode }> = ({ ch
 
     if (prevUid === nextUid && !fromBroadcast) {
       if (nextUid) {
-        await Promise.all([loadFromSupabase(nextUid), fetchCheckpoints()]);
+        await Promise.all([
+          loadFromSupabase(nextUid),
+          fetchCheckpoints(),
+          useSelfStudyStore.getState().hydrateFromSupabaseCheckpoint(nextUid),
+        ]);
       }
       return;
     }
@@ -108,6 +114,7 @@ export const AccountSwitchGuard: React.FC<{ children: React.ReactNode }> = ({ ch
       loadFromSupabase(nextProfile.id),
       fetchCheckpoints(),
       restoreWorkspaceStateFromCloud(nextProfile.id),
+      useSelfStudyStore.getState().hydrateFromSupabaseCheckpoint(nextProfile.id),
     ]);
     setIsSwitching(false);
   };

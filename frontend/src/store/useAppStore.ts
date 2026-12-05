@@ -11,6 +11,7 @@ import { useCheckpointStore } from './useCheckpointStore';
 import { useCleanerStore } from './useCleanerStore';
 import { useExamStore } from './useExamStore';
 import { useProgressStore } from './useProgressStore';
+import { useSelfStudyStore } from './useSelfStudyStore';
 import { useStudioStore } from './useStudioStore';
 import { useTextbookStore } from './useTextbookStore';
 import { useTutorStore } from './useTutorStore';
@@ -180,6 +181,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     useStudioStore.getState().resetStore();
     useProgressStore.getState().resetStore();
     useCheckpointStore.getState().resetStore();
+    useSelfStudyStore.getState().resetStore();
     broadcastAuthSync('SIGNED_OUT', null);
     set({
       user: null,

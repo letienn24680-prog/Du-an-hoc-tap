@@ -14,10 +14,16 @@ import {
   Lock,
 } from 'lucide-react';
 import { MathText } from '../../components/MathText';
-import { apiPost, buildWsUrl } from '../../lib/api';
+import {
+  apiPost,
+  BACKEND_UNCONFIGURED_MESSAGE,
+  buildWsUrl,
+  isBackendOnlineMisconfigured,
+} from '../../lib/api';
 import { useAppStore } from '../../store/useAppStore';
 import { useCheckpointStore } from '../../store/useCheckpointStore';
 import { useCleanerStore } from '../../store/useCleanerStore';
+import { useSelfStudyStore } from '../../store/useSelfStudyStore';
 import { useTextbookStore } from '../../store/useTextbookStore';
 import { useTutorStore } from '../../store/useTutorStore';
 import type { ActiveStudyContext, JumpSectionToolCall } from '../../types';
@@ -25,6 +31,7 @@ import { useAutoCheckpoint } from '../resume/useAutoCheckpoint';
 import { fileToDataUrl, validateUploadedFile } from '../textbook/pdfUtils';
 import { flattenIndexToCompactToc } from '../textbook/smartTextbookEngine';
 import { PcmAudioPlayer } from './pcmPlayer';
+import { WhiteboardPanel } from './WhiteboardPanel';
 import {
   isEnglishSubject,
   pickAllowedTtsVoice,
@@ -107,16 +114,19 @@ export const FaceToFaceTutor: React.FC = () => {
   const allowEnglishVoice = isEnglishSubject(activeChatSubject || effectiveSubject);
   const {
     messages,
+    whiteboard,
     mode,
     autoLockMicDuringSpeech,
     questionContext,
     addMessage,
+    addWhiteboardEntry,
     setMode,
     setAutoLockMicDuringSpeech,
     setQuestionContext,
     compressHistoryForTopicSwitch,
     clearSession,
   } = useTutorStore();
+  const selectedStudySections = useSelfStudyStore((s) => s.selectedStudySections);
 
   const [visualState, setVisualState] = useState<TutorVisualState>('idle');
   const [connStatus, setConnStatus] = useState<ConnectionBadge>('disconnected');
@@ -376,9 +386,17 @@ export const FaceToFaceTutor: React.FC = () => {
   const runKickoffTurn = async (ctx: ActiveStudyContext, speakReply: boolean) => {
     setIsSendingText(true);
     setVisualState('thinking');
+
+    const kickoffMessage =
+      ctx.triggeredBy === 'self_study'
+        ? ctx.tutorStyle === 'oral_quiz'
+          ? `[HỆ THỐNG BẮT ĐẦU KIỂM TRA VẤN ĐÁP] Học sinh vừa chọn tự học phần "${ctx.sectionTitle}". Hãy tóm tắt cực ngắn các công thức/ý chốt lên whiteboard_content, mở lời chào và ĐẶT NGAY Câu hỏi vấn đáp số 1 để kiểm tra khả năng nắm bài của học sinh.`
+          : `[HỆ THỐNG BẮT ĐẦU GIẢNG BÀI TỰ HỌC] Học sinh vừa chọn tự học phần "${ctx.sectionTitle}". Hãy mở lời giảng ngay đúng phần kiến thức này theo từng bước dễ hiểu, đưa tóm tắt công thức trọng tâm vào whiteboard_content và đặt 1 câu hỏi gợi mở đầu tiên.`
+        : `[HỆ THỐNG MỞ BÀI MỚI] Học sinh vừa nhảy tới "${ctx.sectionTitle}" (Trang sách ${ctx.printedPageStart}). Hãy xác nhận vị trí, tóm tắt 2-3 ý cốt lõi kèm công thức (nếu có) và đặt 1 câu hỏi mở đầu nhẹ nhàng.`;
+
     try {
       const res = await apiPost<TutorChatApiResponse>('/api/tutor/chat', {
-        message: `[HỆ THỐNG MỞ BÀI MỚI] Học sinh vừa nhảy tới "${ctx.sectionTitle}" (Trang sách ${ctx.printedPageStart}). Hãy xác nhận vị trí, tóm tắt 2-3 ý cốt lõi kèm công thức (nếu có) và đặt 1 câu hỏi mở đầu nhẹ nhàng.`,
+        message: kickoffMessage,
         history: useTutorStore
           .getState()
           .messages.slice(-4)
@@ -391,12 +409,18 @@ export const FaceToFaceTutor: React.FC = () => {
         active_section_meta: buildSectionMetaPayload(ctx),
       });
 
-      const combinedText = mergeDisplayAndWhiteboard(res.display_text, res.whiteboard_content);
-      addMessage({
-        role: 'assistant',
-        text: combinedText,
-        speechText: res.speech_text,
-      });
+      if (res.whiteboard_content && res.whiteboard_content.trim()) {
+        addWhiteboardEntry(ctx.sectionTitle || effectiveSubject, res.whiteboard_content);
+      }
+
+      const combinedText = (res.display_text || '').trim() || res.whiteboard_content || '';
+      if (combinedText) {
+        addMessage({
+          role: 'assistant',
+          text: combinedText,
+          speechText: res.speech_text,
+        });
+      }
 
       if (speakReply) {
         speakVietnameseFallback(
@@ -411,7 +435,7 @@ export const FaceToFaceTutor: React.FC = () => {
         role: 'assistant',
         text:
           err instanceof Error
-            ? `Đã mở tới ${ctx.sectionTitle} (Tr.${ctx.printedPageStart}), nhưng chưa gọi được Gia sư AI: ${err.message}`
+            ? `Đã nạp phần kiến thức "${ctx.sectionTitle}", nhưng chưa gọi được Gia sư AI: ${err.message}`
             : `Đã mở tới ${ctx.sectionTitle} (Tr.${ctx.printedPageStart}).`,
       });
       setVisualState(shouldKeepAliveRef.current ? 'listening' : 'idle');
@@ -567,6 +591,13 @@ export const FaceToFaceTutor: React.FC = () => {
           await runKickoffTurn(jumpedCtx, speakReply);
           return;
         }
+      }
+
+      if (res.whiteboard_content && res.whiteboard_content.trim()) {
+        addWhiteboardEntry(
+          currentCtx?.sectionTitle || resolvedSubject || 'Ghi chú Gia sư',
+          res.whiteboard_content
+        );
       }
 
       const combinedText = mergeDisplayAndWhiteboard(res.display_text, res.whiteboard_content);
@@ -845,6 +876,12 @@ export const FaceToFaceTutor: React.FC = () => {
     }
 
     // 4. Primary Mode: Always start directly in Live Audio (PCM) via backend token
+    if (isBackendOnlineMisconfigured()) {
+      setMicWarning(BACKEND_UNCONFIGURED_MESSAGE);
+      cleanupVoiceResources();
+      return;
+    }
+
     try {
       const tbState = useTextbookStore.getState();
       const cleanerState = useCleanerStore.getState();
@@ -1090,7 +1127,9 @@ export const FaceToFaceTutor: React.FC = () => {
             onClick={() => navigateTo('exam')}
             className="rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
           >
-            Tạo đề
+            {selectedStudySections.length > 0
+              ? `Làm đề phần này (${selectedStudySections.length})`
+              : 'Tạo đề'}
           </button>
           <button
             type="button"
@@ -1111,6 +1150,9 @@ export const FaceToFaceTutor: React.FC = () => {
             <span>{micWarning}</span>
           </div>
         )}
+
+        {/* Smart Whiteboard Panel (Formulas & Key Summaries) */}
+        {whiteboard.length > 0 && <WhiteboardPanel entries={whiteboard} />}
 
         {/* Parallel Transcript (takes all remaining vertical space) */}
         <div className="flex min-h-[140px] flex-1 flex-col rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">

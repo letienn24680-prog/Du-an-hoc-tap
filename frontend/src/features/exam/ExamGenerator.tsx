@@ -9,21 +9,21 @@ import {
   BookOpenCheck,
   BookOpen,
   CheckCircle2,
-  FileCheck2,
-  Unlink,
   Table2,
   SlidersHorizontal,
+  Bot,
+  GraduationCap,
+  MessageSquareText,
+  Lock,
 } from 'lucide-react';
 import { apiPost } from '../../lib/api';
 import { useAppStore } from '../../store/useAppStore';
 import { useCleanerStore } from '../../store/useCleanerStore';
 import { useExamStore } from '../../store/useExamStore';
+import { useSelfStudyStore } from '../../store/useSelfStudyStore';
 import { useTextbookStore } from '../../store/useTextbookStore';
-import { getEffectiveSnippets, StudySourceSelector } from '../textbook/StudySourceSelector';
-import {
-  buildCleanLessonTheorySnippets,
-  buildLocalLessonSkeleton,
-} from '../textbook/textbookCleanerEngine';
+import { useTutorStore } from '../../store/useTutorStore';
+import { buildCleanLessonTheorySnippets } from '../textbook/textbookCleanerEngine';
 import type {
   CleanLessonRecord,
   CognitiveLevel,
@@ -37,13 +37,18 @@ import type {
 } from '../../types';
 import {
   ALL_12_SUBJECTS,
-  autoSelectLessonsForMode,
   buildMatrixPreviewRows,
   EXAM_MODE_OPTIONS,
   getMatrixSpec,
   resolveSubjectCode,
 } from './examMatrixHelper';
 import { fromCentipoints } from './grading';
+import {
+  buildExamSnippetsFromSections,
+  buildLessonSectionItem,
+  buildStudyContextFromSections,
+  SelfStudyTopicSelector,
+} from './SelfStudyTopicSelector';
 
 interface ExamGenerateApiResponse {
   insufficient_content: boolean;
@@ -70,9 +75,15 @@ const PROGRESS_STAGES = [
 
 export const ExamGenerator: React.FC = () => {
   const { selectedSubjectSeries, navigateTo } = useAppStore();
-  const { cart, activeStudyContext, textbookIndex, pendingQuizCount, setPendingQuizCount } =
-    useTextbookStore();
   const {
+    activeStudyContext,
+    setActiveStudyContext,
+    textbookIndex,
+    pendingQuizCount,
+    setPendingQuizCount,
+  } = useTextbookStore();
+  const {
+    activeTextbookId: cleanerTextbookId,
     examTargetLessonId,
     orderedIds: cleanerOrderedIds,
     lessonsMap,
@@ -83,31 +94,68 @@ export const ExamGenerator: React.FC = () => {
     setUseReferenceExercises,
   } = useCleanerStore();
   const { pendingDraft, startNewExam, resumeDraft, discardDraft } = useExamStore();
-
-  const targetCleanLesson = examTargetLessonId ? lessonsMap[examTargetLessonId] || null : null;
+  const {
+    selectedStudySections,
+    selectedStudyMode,
+    tutorStudyStyle,
+    addStudySection,
+    setSelectedStudyMode,
+    setTutorStudyStyle,
+    syncToSupabaseCheckpoint,
+  } = useSelfStudyStore();
+  const { setMode: setTutorMode, setStudyStyle: setTutorStoreStyle, addWhiteboardEntry } =
+    useTutorStore();
 
   // Core 2026 matrix states
   const [examMode, setExamMode] = useState<ExamMode>('on_nhanh');
   const [subjectCode, setSubjectCode] = useState<SubjectCode>(() =>
-    resolveSubjectCode(selectedSubjectSeries)
+    resolveSubjectCode(selectedStudySections[0]?.subject || selectedSubjectSeries)
   );
   const [standardVariant, setStandardVariant] = useState<ExamStandardVariant>('cv_7991');
-
-  // Auto-selected semester scope lessons
-  const [selectedLessonIds, setSelectedLessonIds] = useState<string[]>([]);
 
   // Outline (Khung 2B) integration
   const [showOutlinePanel, setShowOutlinePanel] = useState(false);
   const [outlineRatio, setOutlineRatio] = useState<number>(0);
   const [outlineText, setOutlineText] = useState<string>('');
 
-  // Quick practice state
-  const [quickSectionId, setQuickSectionId] = useState<string>('');
-  const [customText, setCustomText] = useState<string>('');
   const [cleanerPhase, setCleanerPhase] = useState<'idle' | 'cleaning' | 'generating'>('idle');
+  const [isLaunchingTutor, setIsLaunchingTutor] = useState(false);
 
   const [questionCount, setQuestionCount] = useState<number>(5);
   const [customCount, setCustomCount] = useState<string>('');
+
+  // Bridge incoming examTargetLessonId from TextbookExplorer / CleanNotebook into useSelfStudyStore
+  useEffect(() => {
+    if (!examTargetLessonId) return;
+    const lesson = lessonsMap[examTargetLessonId];
+    if (!lesson) return;
+    const item = buildLessonSectionItem(lesson, {
+      textbookId: cleanerTextbookId,
+      textbookTitle: textbookIndex?.book_title,
+      subject: cleanerSubject || selectedSubjectSeries,
+    });
+    addStudySection(item);
+    setSelectedStudyMode('exam');
+    setExamTargetLessonId(null);
+  }, [
+    examTargetLessonId,
+    lessonsMap,
+    cleanerTextbookId,
+    textbookIndex?.book_title,
+    cleanerSubject,
+    selectedSubjectSeries,
+    addStudySection,
+    setSelectedStudyMode,
+    setExamTargetLessonId,
+  ]);
+
+  // Keep subjectCode in sync with newly selected self-study sections
+  const firstSelectedSubject = selectedStudySections[0]?.subject || '';
+  useEffect(() => {
+    if (firstSelectedSubject.trim()) {
+      setSubjectCode(resolveSubjectCode(firstSelectedSubject));
+    }
+  }, [firstSelectedSubject]);
 
   useEffect(() => {
     if (pendingQuizCount && pendingQuizCount > 0) {
@@ -183,33 +231,30 @@ export const ExamGenerator: React.FC = () => {
     });
   }, [matrixSpec, examMode]);
 
-  // Collect lessons ONLY from useCleanerStore or the user's loaded textbookIndex (zero built-in sample books)
-  const availableCleanLessons = useMemo<CleanLessonRecord[]>(() => {
-    const cleanSubjectCode = resolveSubjectCode(cleanerSubject || textbookIndex?.subject);
-    if (cleanerOrderedIds.length > 0 && cleanSubjectCode === subjectCode) {
-      return cleanerOrderedIds.map((id) => lessonsMap[id]).filter(Boolean);
-    }
-    if (textbookIndex && resolveSubjectCode(textbookIndex.subject) === subjectCode) {
-      return buildLocalLessonSkeleton(textbookIndex, `idx_${subjectCode}`);
-    }
-    return [];
-  }, [cleanerOrderedIds, lessonsMap, cleanerSubject, textbookIndex, subjectCode]);
-
-  const scopeSuggestion = useMemo(
-    () => autoSelectLessonsForMode(availableCleanLessons, examMode),
-    [availableCleanLessons, examMode]
+  // Lock exam scope labels directly to the user's selected knowledge sections
+  const selectedScopeTopics = useMemo(
+    () => selectedStudySections.map((s) => s.label),
+    [selectedStudySections]
   );
 
-  useEffect(() => {
-    if (examMode !== 'on_nhanh') {
-      setSelectedLessonIds(scopeSuggestion.selectedIds);
-    }
-  }, [examMode, subjectCode, scopeSuggestion.selectedIds]);
+  // Check if any matched in-memory CleanLesson has extracted textbook exercises
+  const matchedCleanerLessons = useMemo(() => {
+    const ids = new Set(
+      selectedStudySections.map((s) => s.lessonId).filter((x): x is string => Boolean(x))
+    );
+    return cleanerOrderedIds
+      .map((id) => lessonsMap[id])
+      .filter((ls): ls is CleanLessonRecord => Boolean(ls && ids.has(ls.id)));
+  }, [selectedStudySections, cleanerOrderedIds, lessonsMap]);
 
-  const selectedScopeTopics = useMemo(() => {
-    const idSet = new Set(selectedLessonIds);
-    return scopeSuggestion.items.filter((it) => idSet.has(it.id)).map((it) => it.label);
-  }, [scopeSuggestion.items, selectedLessonIds]);
+  const totalMatchedReferenceExercises = useMemo(
+    () =>
+      matchedCleanerLessons.reduce(
+        (sum, ls) => sum + (ls.extracted_exercises?.length || 0),
+        0
+      ),
+    [matchedCleanerLessons]
+  );
 
   const matrixPreview = useMemo(
     () => buildMatrixPreviewRows(matrixSpec, selectedScopeTopics),
@@ -232,12 +277,6 @@ export const ExamGenerator: React.FC = () => {
       abortRef.current?.abort();
     };
   }, []);
-
-  const toggleLessonScope = (id: string) => {
-    setSelectedLessonIds((prev) =>
-      prev.includes(id) ? (prev.length > 1 ? prev.filter((x) => x !== id) : prev) : [...prev, id]
-    );
-  };
 
   const toggleType = (t: QuestionType) => {
     if (matrixSpec.essayOnly) return;
@@ -264,93 +303,37 @@ export const ExamGenerator: React.FC = () => {
     }
   };
 
-  const buildFormalModeSnippets = (): Array<{
-    id?: string;
-    source_type: string;
-    subject?: string;
-    chapter?: string;
-    lesson?: string;
-    page_number?: number;
-    text?: string;
-    image_base64?: string;
-    label?: string;
-  }> => {
-    const snippets: Array<{
-      id?: string;
-      source_type: string;
-      subject?: string;
-      chapter?: string;
-      lesson?: string;
-      page_number?: number;
-      text?: string;
-      image_base64?: string;
-      label?: string;
-    }> = [];
-
-    const selectedSet = new Set(selectedLessonIds);
-    const chosenLessons = availableCleanLessons.filter((ls) => selectedSet.has(ls.id));
-
-    for (const ls of chosenLessons) {
-      if (ls.status === 'done') {
-        const cleanSnips = buildCleanLessonTheorySnippets(ls, matrixSpec.subjectLabel);
-        cleanSnips.forEach((s) =>
-          snippets.push({
-            id: s.id,
-            source_type: s.sourceType,
-            subject: s.subject,
-            chapter: s.chapter,
-            lesson: s.lesson,
-            page_number: s.pageNumber,
-            text: s.text,
-            label: s.label,
-          })
-        );
-      }
+  const handleStartTutorSession = async () => {
+    setWarning(null);
+    setError(null);
+    if (selectedStudySections.length === 0) {
+      setWarning('Vui lòng chọn ít nhất 1 bài/mục kiến thức phía trên trước khi bắt đầu');
+      return;
     }
 
-    // Fallback to activeStudyContext / cart or formal scope spec when user uploaded custom PDF without pre-cleaning all lessons
-    if (snippets.length === 0) {
-      if (activeStudyContext && activeStudyContext.extractedText.trim()) {
-        snippets.push({
-          id: `ctx_${activeStudyContext.revision}`,
-          source_type: activeStudyContext.sourceKind === 'pdf' ? 'pdf_text' : 'toc',
-          subject: matrixSpec.subjectLabel,
-          chapter: activeStudyContext.chapterTitle,
-          lesson: activeStudyContext.lessonTitle,
-          page_number: activeStudyContext.pdfPageStart,
-          text: activeStudyContext.extractedText,
-          label: activeStudyContext.sectionTitle,
-        });
-      } else if (cart.length > 0) {
-        cart.forEach((c) =>
-          snippets.push({
-            id: c.id,
-            source_type: c.sourceType,
-            subject: matrixSpec.subjectLabel,
-            chapter: c.chapter,
-            lesson: c.lesson,
-            page_number: c.pageNumber,
-            text: c.text,
-            image_base64: c.imageBase64,
-            label: c.label,
-          })
-        );
-      } else {
-        snippets.push({
-          id: `matrix_scope_${subjectCode}`,
-          source_type: 'toc',
-          subject: matrixSpec.subjectLabel,
-          chapter: `Phạm vi ${examMode}`,
-          lesson: selectedScopeTopics.join(', ') || matrixSpec.subjectLabel,
-          text: `Đề kiểm tra môn ${matrixSpec.subjectLabel} theo chương trình GDPT 2018. Phạm vi kiến thức: ${
-            selectedScopeTopics.join('; ') || matrixSpec.subjectLabel
-          }.`,
-          label: matrixSpec.subjectLabel,
-        });
-      }
-    }
+    setIsLaunchingTutor(true);
+    try {
+      const ctx = buildStudyContextFromSections(
+        selectedStudySections,
+        tutorStudyStyle,
+        activeStudyContext?.revision ?? 0
+      );
+      setActiveStudyContext(ctx);
+      setTutorMode('socratic');
+      setTutorStoreStyle(tutorStudyStyle);
 
-    return snippets.slice(0, 12);
+      if (ctx.formulaSummaryMarkdown && ctx.formulaSummaryMarkdown.trim()) {
+        addWhiteboardEntry(
+          `Tóm tắt kiến thức & công thức: ${ctx.sectionTitle}`,
+          ctx.formulaSummaryMarkdown
+        );
+      }
+
+      void syncToSupabaseCheckpoint(true);
+      navigateTo('tutor');
+    } finally {
+      setIsLaunchingTutor(false);
+    }
   };
 
   const handleGenerate = async () => {
@@ -358,6 +341,11 @@ export const ExamGenerator: React.FC = () => {
     setWarning(null);
     setError(null);
     setCleanerPhase('idle');
+
+    if (selectedStudySections.length === 0) {
+      setWarning('Vui lòng chọn ít nhất 1 bài/mục kiến thức phía trên trước khi bắt đầu');
+      return;
+    }
 
     const finalCount =
       examMode !== 'on_nhanh'
@@ -371,94 +359,61 @@ export const ExamGenerator: React.FC = () => {
     setIsGenerating(true);
 
     try {
-      let subject = matrixSpec.subjectLabel;
-      let chapter = selectedScopeTopics[0] || '';
-      let payloadSnippets: Array<{
-        id?: string;
-        source_type: string;
-        subject?: string;
-        chapter?: string;
-        lesson?: string;
-        page_number?: number;
-        text?: string;
-        image_base64?: string;
-        label?: string;
-      }> = [];
-      let referenceExercises: string[] = [];
+      let subject = selectedStudySections[0]?.subject || matrixSpec.subjectLabel;
+      const chapter =
+        selectedStudySections.map((s) => s.chapterTitle).filter(Boolean)[0] ||
+        selectedScopeTopics[0] ||
+        '';
+      let payloadSnippets = buildExamSnippetsFromSections(
+        selectedStudySections,
+        matrixSpec.subjectLabel
+      );
+      const referenceExercises: string[] = [];
 
-      if (examMode === 'on_nhanh') {
-        if (targetCleanLesson) {
-          let readyLesson = targetCleanLesson;
-          if (readyLesson.status !== 'done') {
-            setCleanerPhase('cleaning');
-            const prioritized = await prioritizeLesson(readyLesson.id);
-            if (!prioritized || prioritized.status !== 'done') {
-              setError(
-                prioritized?.error_message ||
-                  'Không thể chuẩn hóa Lý thuyết & Công thức cho bài này. Vui lòng thử lọc lại bài trong Sổ tay.'
-              );
-              return;
-            }
-            readyLesson = prioritized;
-          }
-
+      // If any selected lesson from cleaner store isn't cleaned yet and has PDF loaded, prioritize cleaning first
+      if (
+        selectedStudySections.length === 1 &&
+        matchedCleanerLessons.length === 1 &&
+        matchedCleanerLessons[0].status !== 'done' &&
+        useTextbookStore.getState().activePdfDoc
+      ) {
+        setCleanerPhase('cleaning');
+        const prioritized = await prioritizeLesson(matchedCleanerLessons[0].id);
+        if (prioritized && prioritized.status === 'done') {
           setCleanerPhase('generating');
-          subject = cleanerSubject || matrixSpec.subjectLabel;
-          chapter = readyLesson.chapter_title;
-
-          const cleanSnippets = buildCleanLessonTheorySnippets(readyLesson, subject);
-          if (cleanSnippets.length === 0) {
-            setWarning(
-              'Bài học này chưa có mục Lý thuyết hoặc Công thức đủ dài sau khi lọc. Vui lòng kiểm tra lại trong Sổ tay.'
-            );
-            return;
+          subject = cleanerSubject || subject;
+          const cleanSnips = buildCleanLessonTheorySnippets(prioritized, subject);
+          if (cleanSnips.length > 0) {
+            payloadSnippets = cleanSnips.map((s) => ({
+              id: s.id,
+              source_type: s.sourceType,
+              subject: s.subject,
+              chapter: s.chapter,
+              lesson: s.lesson,
+              page_number: s.pageNumber,
+              text: s.text,
+              label: s.label,
+            }));
           }
-
-          payloadSnippets = cleanSnippets.map((s) => ({
-            id: s.id,
-            source_type: s.sourceType,
-            subject: s.subject,
-            chapter: s.chapter,
-            lesson: s.lesson,
-            page_number: s.pageNumber,
-            text: s.text,
-            label: s.label,
-          }));
-
-          if (useReferenceExercises && readyLesson.extracted_exercises.length > 0) {
-            referenceExercises = readyLesson.extracted_exercises.map(
-              (ex) => `${ex.title ? `${ex.title}: ` : ''}${ex.content}`
-            );
+          if (useReferenceExercises && prioritized.extracted_exercises.length > 0) {
+            prioritized.extracted_exercises.forEach((ex) => {
+              referenceExercises.push(`${ex.title ? `${ex.title}: ` : ''}${ex.content}`);
+            });
           }
-        } else {
-          const resolved = getEffectiveSnippets({
-            cart,
-            activeStudyContext,
-            selectedSubjectSeries,
-            quickSectionId,
-            customText,
-          });
-
-          if (resolved.snippets.length === 0 && outlineRatio === 0) {
-            setWarning(
-              'Chưa có nội dung SGK nào. Hãy chọn bài ở ô Chọn nhanh hoặc mở trang Sách Giáo Khoa.'
-            );
-            return;
-          }
-
-          subject = resolved.subject;
-          chapter = resolved.chapter;
-          payloadSnippets = resolved.snippets;
         }
-      } else {
-        payloadSnippets = buildFormalModeSnippets();
+      } else if (useReferenceExercises && matchedCleanerLessons.length > 0) {
+        matchedCleanerLessons.forEach((ls) => {
+          (ls.extracted_exercises || []).forEach((ex) => {
+            referenceExercises.push(`${ex.title ? `${ex.title}: ` : ''}${ex.content}`);
+          });
+        });
       }
 
       const res = await apiPost<ExamGenerateApiResponse>(
         '/api/exam/generate',
         {
           snippets: payloadSnippets,
-          reference_exercises: referenceExercises,
+          reference_exercises: referenceExercises.slice(0, 15),
           config: {
             question_count: finalCount,
             question_types: questionTypes,
@@ -492,6 +447,8 @@ export const ExamGenerator: React.FC = () => {
         setError('AI chưa sinh được câu hỏi nào từ nguồn kiến thức này. Vui lòng thử lại.');
         return;
       }
+
+      void syncToSupabaseCheckpoint(true);
 
       startNewExam({
         id: `exam_${Date.now()}`,
@@ -573,7 +530,209 @@ export const ExamGenerator: React.FC = () => {
           </div>
         )}
 
-        {/* Main Configuration Card */}
+        {/* 1. Self-Study Knowledge Topic Selector */}
+        <SelfStudyTopicSelector />
+
+        {/* 2. Study Mode Switcher (Practice Exam vs. Face-to-Face AI Tutor) */}
+        <section
+          aria-label="Chọn cơ chế tự học cho phần này"
+          className={`rounded-2xl border p-4 shadow-sm transition sm:p-5 ${
+            selectedStudySections.length > 0
+              ? 'border-indigo-300 bg-gradient-to-br from-indigo-50/60 via-white to-emerald-50/40'
+              : 'border-slate-200 bg-white'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-indigo-600 text-xs font-bold text-white">
+                2
+              </span>
+              <h2 className="text-base font-bold text-slate-900">
+                Chọn cơ chế tự học cho phần này
+              </h2>
+            </div>
+
+            {selectedStudySections.length > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-800">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>Đã sẵn sàng ({selectedStudySections.length} mục kiến thức)</span>
+              </span>
+            ) : (
+              <span className="rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
+                Hãy chọn kiến thức ở Bước 1 trước
+              </span>
+            )}
+          </div>
+
+          <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {/* Option A: Practice Exam Mode */}
+            <button
+              type="button"
+              onClick={() => setSelectedStudyMode('exam')}
+              aria-pressed={selectedStudyMode === 'exam'}
+              className={`flex items-start gap-3 rounded-2xl border-2 p-4 text-left transition ${
+                selectedStudyMode === 'exam'
+                  ? 'border-indigo-600 bg-indigo-50/80 shadow-sm ring-2 ring-indigo-500/15'
+                  : 'border-slate-200 bg-white hover:border-indigo-200 hover:bg-slate-50'
+              }`}
+            >
+              <div
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                  selectedStudyMode === 'exam'
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-indigo-50 text-indigo-600'
+                }`}
+              >
+                <GraduationCap className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold text-slate-900">
+                    Lựa chọn A — Học theo Đề ôn tập
+                  </span>
+                  {selectedStudyMode === 'exam' && (
+                    <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                      Đang chọn
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-xs text-slate-600">
+                  Khóa đúng phần kiến thức vừa chọn để sinh đề luyện tập chuẩn Ma trận 2026 (Ôn nhanh, Giữa kỳ, Cuối kỳ, TN THPT).
+                </p>
+              </div>
+            </button>
+
+            {/* Option B: Face-to-Face AI Tutor Mode */}
+            <button
+              type="button"
+              onClick={() => setSelectedStudyMode('tutor')}
+              aria-pressed={selectedStudyMode === 'tutor'}
+              className={`flex items-start gap-3 rounded-2xl border-2 p-4 text-left transition ${
+                selectedStudyMode === 'tutor'
+                  ? 'border-emerald-600 bg-emerald-50/80 shadow-sm ring-2 ring-emerald-500/15'
+                  : 'border-slate-200 bg-white hover:border-emerald-200 hover:bg-slate-50'
+              }`}
+            >
+              <div
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                  selectedStudyMode === 'tutor'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-emerald-50 text-emerald-600'
+                }`}
+              >
+                <Bot className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold text-slate-900">
+                    Lựa chọn B — Học theo Gia sư AI
+                  </span>
+                  {selectedStudyMode === 'tutor' && (
+                    <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                      Đang chọn
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-xs text-slate-600">
+                  Mở Bảng trắng tóm tắt công thức & học 1-1 với Gia sư AI giảng từng bước hoặc kiểm tra vấn đáp ngay lập tức.
+                </p>
+              </div>
+            </button>
+          </div>
+        </section>
+
+        {/* Option B Launch Panel: Face-to-Face AI Tutor */}
+        {selectedStudyMode === 'tutor' ? (
+          <div className="rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Học 1-1 với Gia sư AI theo phần kiến thức đã chọn
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Gia sư AI sẽ mở lời giảng ngay đúng phần kiến thức đã chọn và ghi tóm tắt công thức lên Bảng trắng.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4">
+              <label className="mb-2 block text-xs font-bold uppercase tracking-wide text-slate-600">
+                Chọn phong cách học với Gia sư AI
+              </label>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => setTutorStudyStyle('step_by_step_socratic')}
+                  className={`flex items-start gap-2.5 rounded-xl border-2 p-3 text-left transition ${
+                    tutorStudyStyle === 'step_by_step_socratic'
+                      ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <MessageSquareText className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                  <div>
+                    <div className="text-xs font-bold">
+                      Giảng giải từng bước + Hỏi đáp gợi mở
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">
+                      Đi từ bản chất, công thức trọng tâm và đặt câu hỏi gợi mở từng bước.
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTutorStudyStyle('oral_quiz')}
+                  className={`flex items-start gap-2.5 rounded-xl border-2 p-3 text-left transition ${
+                    tutorStudyStyle === 'oral_quiz'
+                      ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                  <div>
+                    <div className="text-xs font-bold">Kiểm tra vấn đáp kiến thức</div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">
+                      Gia sư đóng vai giám khảo hỏi đáp trực tiếp để kiểm tra độ nhớ & hiểu bài.
+                    </div>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            {selectedStudySections.length === 0 ? (
+              <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-900">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <span>Vui lòng chọn ít nhất 1 bài/mục kiến thức phía trên trước khi bắt đầu</span>
+              </div>
+            ) : (
+              <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-950">
+                <p className="font-bold">
+                  Nội dung sẽ nạp vào Gia sư AI ({selectedStudySections.length} mục):
+                </p>
+                <p className="mt-1 text-emerald-900">
+                  {selectedStudySections.map((s) => s.label).join(' • ')}
+                </p>
+              </div>
+            )}
+
+            <div className="mt-4">
+              <button
+                type="button"
+                disabled={selectedStudySections.length === 0 || isLaunchingTutor}
+                onClick={() => void handleStartTutorSession()}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isLaunchingTutor ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Bot className="h-4 w-4" />
+                )}
+                <span>Bắt đầu học với Gia sư AI ngay</span>
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -692,125 +851,50 @@ export const ExamGenerator: React.FC = () => {
             </div>
           </div>
 
-          {/* 2. Knowledge Source OR Auto Semester Scope + Matrix Preview Table */}
-          {examMode === 'on_nhanh' ? (
-            <div className="mt-4">
-              {targetCleanLesson ? (
-                <div className="space-y-2.5 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs text-indigo-950">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-bold text-white">
-                          <FileCheck2 className="h-3 w-3" />
-                          <span>Từ Sổ tay Lý thuyết & Công thức</span>
-                        </span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                            targetCleanLesson.status === 'done'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-amber-100 text-amber-800'
-                          }`}
-                        >
-                          {targetCleanLesson.status === 'done'
-                            ? `Đã chuẩn hóa (${targetCleanLesson.formula_cards.length} CT • ${targetCleanLesson.theory_blocks.length} mục)`
-                            : 'Chưa lọc xong — sẽ ưu tiên chuẩn hóa trước khi tạo đề'}
-                        </span>
-                      </div>
-                      <p className="mt-1.5 text-sm font-bold text-slate-900">
-                        Chương {targetCleanLesson.chapter_index} • Bài {targetCleanLesson.lesson_index}:{' '}
-                        {targetCleanLesson.lesson_title}
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setExamTargetLessonId(null)}
-                      className="flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
-                    >
-                      <Unlink className="h-3 w-3" />
-                      <span>Chọn nguồn khác</span>
-                    </button>
-                  </div>
-
-                  {targetCleanLesson.extracted_exercises.length > 0 && (
-                    <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs font-medium text-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={useReferenceExercises}
-                        onChange={(e) => setUseReferenceExercises(e.target.checked)}
-                        className="h-4 w-4 rounded text-indigo-600"
-                      />
-                      <span>
-                        Tham khảo dạng bài tập gốc trong SGK của bài này (
-                        <strong>{targetCleanLesson.extracted_exercises.length}</strong> bài tập đã
-                        tách riêng)
-                      </span>
-                    </label>
-                  )}
+          {/* Locked Knowledge Scope + 2D Matrix Preview Table (when formal mode) */}
+          <div className="mt-4 space-y-4">
+            <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs text-indigo-950">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-bold text-indigo-900">
+                  <Lock className="h-3.5 w-3.5 text-indigo-600" />
+                  <span>
+                    Phạm vi kiến thức đã khóa để sinh đề ({selectedStudySections.length} mục)
+                  </span>
                 </div>
-              ) : (
-                <StudySourceSelector
-                  quickSectionId={quickSectionId}
-                  onQuickSectionChange={setQuickSectionId}
-                  customText={customText}
-                  onCustomTextChange={setCustomText}
-                />
-              )}
-            </div>
-          ) : (
-            <div className="mt-4 space-y-4">
-              {/* Auto Semester Lesson Selector */}
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-bold text-slate-800">
-                    Phạm vi kiến thức gợi ý ({selectedLessonIds.length}/{scopeSuggestion.items.length} bài)
-                  </p>
-                  {(examMode === 'cuoi_ki_1' || examMode === 'cuoi_ki_2') && (
-                    <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
-                      Phân bổ Cuối kỳ: 30% nửa đầu — 70% nửa sau
-                    </span>
-                  )}
-                </div>
-
-                {scopeSuggestion.items.length === 0 ? (
-                  <p className="mt-2 text-xs text-slate-500">
-                    Chưa có cây bài học PDF cho môn này — hệ thống sẽ bám chuẩn chương trình {matrixSpec.subjectLabel} 2026 (hoặc bạn có thể tải PDF SGK ở trang Sách Giáo Khoa).
-                  </p>
-                ) : (
-                  <div className="mt-2.5 grid max-h-40 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
-                    {scopeSuggestion.items.map((item) => {
-                      const checked = selectedLessonIds.includes(item.id);
-                      return (
-                        <label
-                          key={item.id}
-                          className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] transition ${
-                            checked
-                              ? 'border-indigo-300 bg-indigo-50 font-semibold text-indigo-950'
-                              : 'border-slate-200 bg-white text-slate-600'
-                          }`}
-                        >
-                          <div className="flex min-w-0 items-center gap-2">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleLessonScope(item.id)}
-                              className="h-3.5 w-3.5 shrink-0 rounded text-indigo-600"
-                            />
-                            <span className="truncate">{item.label}</span>
-                          </div>
-                          {item.weightPercent && checked && (
-                            <span className="shrink-0 rounded bg-indigo-200/70 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
-                              {item.weightPercent}%
-                            </span>
-                          )}
-                        </label>
-                      );
-                    })}
-                  </div>
+                {(examMode === 'cuoi_ki_1' || examMode === 'cuoi_ki_2') && (
+                  <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                    Phân bổ Cuối kỳ: 30% nửa đầu — 70% nửa sau
+                  </span>
                 )}
               </div>
 
-              {/* 2D Matrix Preview Table */}
+              {selectedStudySections.length === 0 ? (
+                <p className="mt-1.5 text-amber-800">
+                  Vui lòng chọn ít nhất 1 bài/mục kiến thức phía trên trước khi bắt đầu
+                </p>
+              ) : (
+                <p className="mt-1.5 font-medium text-indigo-900">
+                  {selectedStudySections.map((s) => s.label).join(' • ')}
+                </p>
+              )}
+
+              {totalMatchedReferenceExercises > 0 && (
+                <label className="mt-2.5 flex cursor-pointer items-center gap-2 rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={useReferenceExercises}
+                    onChange={(e) => setUseReferenceExercises(e.target.checked)}
+                    className="h-4 w-4 rounded text-indigo-600"
+                  />
+                  <span>
+                    Tham khảo dạng bài tập gốc trong SGK của các bài đã chọn (
+                    <strong>{totalMatchedReferenceExercises}</strong> bài tập đã tách riêng)
+                  </span>
+                </label>
+              )}
+            </div>
+
+            {examMode !== 'on_nhanh' && (
               <div className="rounded-2xl border border-indigo-200 bg-white p-3.5 shadow-sm">
                 <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-900">
@@ -901,8 +985,8 @@ export const ExamGenerator: React.FC = () => {
                   </p>
                 )}
               </div>
-            </div>
-          )}
+            )}
+          </div>
 
           {/* Optional Outline Slider (Khung 2B) */}
           <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
@@ -1167,7 +1251,13 @@ export const ExamGenerator: React.FC = () => {
             )}
           </div>
 
-          {/* Warning / Error */}
+          {/* Empty-selection guard + Warning / Error */}
+          {selectedStudySections.length === 0 && (
+            <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <span>Vui lòng chọn ít nhất 1 bài/mục kiến thức phía trên trước khi bắt đầu</span>
+            </div>
+          )}
           {warning && (
             <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
@@ -1218,9 +1308,9 @@ export const ExamGenerator: React.FC = () => {
           <div className="mt-5 flex flex-wrap items-center gap-3">
             <button
               type="button"
-              disabled={isGenerating}
+              disabled={isGenerating || selectedStudySections.length === 0}
               onClick={() => void handleGenerate()}
-              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isGenerating ? (
                 <>
@@ -1257,6 +1347,7 @@ export const ExamGenerator: React.FC = () => {
             )}
           </div>
         </div>
+        )}
       </div>
     </div>
   );

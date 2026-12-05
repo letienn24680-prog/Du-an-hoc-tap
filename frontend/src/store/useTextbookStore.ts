@@ -54,6 +54,7 @@ interface TextbookState {
   setCurrentPdfPage: (page: number) => void;
   setTextbookIndex: (index: TextbookIndex | null, isScanned?: boolean) => void;
   setIndexStatus: (status: IndexStatusState) => void;
+  setActiveStudyContext: (ctx: ActiveStudyContext | null) => void;
   setPendingQuizCount: (count: number | null) => void;
   requestOpenTextbook: (
     textbookId: string | null,
@@ -129,6 +130,17 @@ export const useTextbookStore = create<TextbookState>((set, get) => ({
     })),
 
   setIndexStatus: (indexStatus) => set({ indexStatus }),
+  setActiveStudyContext: (ctx) =>
+    set({
+      activeStudyContext: ctx,
+      ...(ctx
+        ? {
+            activeSubject: ctx.subject,
+            activeChapter: ctx.chapterTitle,
+            activeLesson: ctx.lessonTitle || ctx.sectionTitle,
+          }
+        : {}),
+    }),
   setPendingQuizCount: (pendingQuizCount) => set({ pendingQuizCount }),
   requestOpenTextbook: (pendingOpenTextbookId, resume = null) =>
     set({ pendingOpenTextbookId, pendingOpenResume: resume ?? null }),

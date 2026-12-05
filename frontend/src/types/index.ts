@@ -366,7 +366,7 @@ export interface AmbiguousSectionMatch {
 
 export interface ActiveStudyContext {
   revision: number;
-  sourceKind: 'pdf' | 'sample';
+  sourceKind: 'pdf' | 'sample' | 'self_study';
   sectionId?: string;
   subject: string;
   chapterTitle: string;
@@ -379,7 +379,38 @@ export interface ActiveStudyContext {
   pageOffset: number;
   extractedText: string;
   pageImages: string[];
-  triggeredBy: 'command' | 'toc' | 'tutor_tool';
+  triggeredBy: 'command' | 'toc' | 'tutor_tool' | 'self_study';
+  tutorStyle?: TutorStudyStyle;
+  formulaSummaryMarkdown?: string;
+  selectedLabels?: string[];
+}
+
+export type SelfStudyMode = 'exam' | 'tutor';
+export type TutorStudyStyle = 'step_by_step_socratic' | 'oral_quiz';
+export type SelfStudySectionSource = 'textbook_lesson' | 'textbook_block' | 'custom' | 'cart';
+
+export interface SelectedStudySection {
+  id: string;
+  source: SelfStudySectionSource;
+  textbookId?: string | null;
+  textbookTitle?: string;
+  subject?: string;
+  chapterIndex?: number;
+  chapterTitle: string;
+  lessonId?: string;
+  lessonIndex?: number;
+  lessonTitle: string;
+  sectionIndex?: number;
+  sectionTitle?: string;
+  printedPageStart?: number;
+  printedPageEnd?: number;
+  pdfPageStart?: number;
+  pdfPageEnd?: number;
+  contentText: string;
+  formulaSummary?: string;
+  formulaCards?: FormulaCard[];
+  imageBase64?: string;
+  label: string;
 }
 
 export interface JumpSectionToolCall {

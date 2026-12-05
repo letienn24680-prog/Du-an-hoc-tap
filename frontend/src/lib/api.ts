@@ -4,6 +4,42 @@ const RAW_API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.
 
 export const API_BASE_URL = RAW_API_BASE.replace(/\/+$/, '');
 
+export const BACKEND_UNCONFIGURED_MESSAGE =
+  'Backend AI chưa được cấu hình URL online (VITE_API_BASE_URL). Vui lòng kết nối server Backend để sử dụng tính năng AI.';
+
+export function isLocalhostUrl(url: string): boolean {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed, 'http://localhost');
+    const host = (parsed.hostname || '').toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host === '::1' || host === '[::1]';
+  } catch {
+    return /localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]/i.test(trimmed);
+  }
+}
+
+export function isBackendOnlineMisconfigured(
+  apiBaseUrl: string = API_BASE_URL,
+  pageLocation?: { protocol?: string; hostname?: string }
+): boolean {
+  const loc =
+    pageLocation ||
+    (typeof window !== 'undefined' && window.location
+      ? { protocol: window.location.protocol, hostname: window.location.hostname }
+      : undefined);
+  if (!loc) return false;
+  const protocol = (loc.protocol || '').toLowerCase();
+  const hostname = (loc.hostname || '').toLowerCase();
+  const isHostedHttps =
+    protocol === 'https:' &&
+    Boolean(hostname) &&
+    hostname !== 'localhost' &&
+    hostname !== '127.0.0.1' &&
+    hostname !== '0.0.0.0';
+  return isHostedHttps && isLocalhostUrl(apiBaseUrl);
+}
+
 const activeControllers = new Set<AbortController>();
 const trackedObjectUrls = new Set<string>();
 
@@ -100,6 +136,10 @@ async function requestWithTracking<TResponse>(
   body?: unknown,
   externalSignal?: AbortSignal
 ): Promise<TResponse> {
+  if (isBackendOnlineMisconfigured(API_BASE_URL)) {
+    throw new ApiError(BACKEND_UNCONFIGURED_MESSAGE, 0);
+  }
+
   const url = `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
   const internalCtrl = new AbortController();
   activeControllers.add(internalCtrl);
@@ -124,6 +164,20 @@ async function requestWithTracking<TResponse>(
       await parseErrorResponse(response);
     }
     return (await response.json()) as TResponse;
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AbortError' || err instanceof ApiError) {
+      throw err;
+    }
+    if (isBackendOnlineMisconfigured(API_BASE_URL)) {
+      throw new ApiError(BACKEND_UNCONFIGURED_MESSAGE, 0);
+    }
+    if (err instanceof TypeError) {
+      throw new ApiError(
+        `Không thể kết nối tới Backend AI (${API_BASE_URL}). Vui lòng kiểm tra server Backend hoặc cấu hình VITE_API_BASE_URL.`,
+        0
+      );
+    }
+    throw err;
   } finally {
     activeControllers.delete(internalCtrl);
     if (externalSignal) {
@@ -160,6 +214,9 @@ export async function apiDelete<TResponse>(path: string, signal?: AbortSignal): 
  * Flush request using `fetch(..., { keepalive: true })` for visibilitychange / pagehide events.
  */
 export async function apiKeepalivePost<TBody = unknown>(path: string, body: TBody): Promise<void> {
+  if (isBackendOnlineMisconfigured(API_BASE_URL)) {
+    return;
+  }
   const url = `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
   const headers = await authHeaders({ 'Content-Type': 'application/json' });
   await fetch(url, {
