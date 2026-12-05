@@ -49,7 +49,10 @@ interface FloatingSelState {
 export interface TextbookCleanExplorerProps {
   bookTitle: string;
   bookSubtitle: string;
+  isLoadingBook?: boolean;
+  loadingStatusMessage?: string;
   onSwitchToPdf: () => void;
+  onOpenOriginalPdf?: () => void;
 }
 
 const EXCLUDED_THEORY_PATTERNS = [
@@ -133,12 +136,22 @@ function buildFormulaCardSnippetText(fc: FormulaCard): string {
 export const TextbookCleanExplorer: React.FC<TextbookCleanExplorerProps> = ({
   bookTitle,
   bookSubtitle,
+  isLoadingBook = false,
+  loadingStatusMessage,
   onSwitchToPdf,
+  onOpenOriginalPdf,
 }) => {
   const { user, navigateTo, setMobileSgkDrawerOpen } = useAppStore();
   const setActiveSubTab = useStudioStore((s) => s.setActiveSubTab);
-  const { textbookIndex, activeSubject, addSnippet, clearCart, setActiveSelection } =
-    useTextbookStore();
+  const {
+    textbookIndex,
+    activeSubject,
+    activeStudyContext,
+    addSnippet,
+    clearCart,
+    setActiveSelection,
+    setActiveStudyContext,
+  } = useTextbookStore();
 
   const {
     activeTextbookKey,
@@ -376,6 +389,26 @@ export const TextbookCleanExplorer: React.FC<TextbookCleanExplorerProps> = ({
       navigateTo('exam');
       setMobileSgkDrawerOpen(false);
     } else if (action === 'tutor') {
+      setActiveStudyContext({
+        revision: (activeStudyContext?.revision ?? 0) + 1,
+        sourceKind: 'self_study',
+        sectionId: activeLesson?.id,
+        subject: effectiveSubject,
+        chapterTitle,
+        lessonTitle,
+        sectionTitle: payload.label,
+        printedPageStart: payload.pageNumber || activeLesson?.printed_page_start || 1,
+        printedPageEnd: payload.pageNumber || activeLesson?.printed_page_end || 1,
+        pdfPageStart: activeLesson?.pdf_page_start || 1,
+        pdfPageEnd: activeLesson?.pdf_page_end || 1,
+        pageOffset: 0,
+        extractedText: normalizeVietnameseText(payload.text),
+        pageImages: [],
+        triggeredBy: 'self_study',
+        tutorStyle: 'step_by_step_socratic',
+        formulaSummaryMarkdown: normalizeVietnameseText(payload.text),
+        selectedLabels: [payload.label],
+      });
       navigateTo('tutor');
       setMobileSgkDrawerOpen(false);
     } else if (action === 'mindmap') {
@@ -442,12 +475,15 @@ export const TextbookCleanExplorer: React.FC<TextbookCleanExplorerProps> = ({
     });
   };
 
-  if (skeletonLoading && orderedIds.length === 0) {
+  if ((isLoadingBook || skeletonLoading) && orderedIds.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
         <Loader2 className="h-7 w-7 animate-spin text-indigo-600" />
         <p className="text-sm font-semibold text-slate-800">
-          Đang lập khung thứ tự Sổ tay Lý thuyết &amp; Công thức...
+          {loadingStatusMessage || 'Đang lập khung thứ tự Sổ tay Lý thuyết & Công thức...'}
+        </p>
+        <p className="max-w-md text-xs text-slate-500">
+          Hệ thống đang quét toàn bộ trang sách PDF và tách riêng phần Lý thuyết &amp; Công thức.
         </p>
       </div>
     );
@@ -461,16 +497,27 @@ export const TextbookCleanExplorer: React.FC<TextbookCleanExplorerProps> = ({
           Chưa có mục lục bài học để tách Sổ tay Lý thuyết.
         </p>
         <p className="max-w-md text-xs">
-          Hãy tải file PDF SGK hoặc chọn môn học mẫu để hệ thống tự động lập mục lục chuẩn và lọc sạch Bài tập ra kho riêng.
+          Hãy mở hoặc tải file PDF SGK để hệ thống tự động đọc đủ 100% số trang, lập mục lục Chương &rarr; Bài và lọc sạch Bài tập ra kho riêng.
         </p>
-        <button
-          type="button"
-          onClick={onSwitchToPdf}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
-        >
-          <FileUp className="h-3.5 w-3.5" />
-          <span>Mở hoặc tải file PDF SGK</span>
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={onSwitchToPdf}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+          >
+            <FileUp className="h-3.5 w-3.5" />
+            <span>Mở hoặc tải file PDF SGK</span>
+          </button>
+          {onOpenOriginalPdf && (
+            <button
+              type="button"
+              onClick={onOpenOriginalPdf}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <span>Xem Bản gốc PDF</span>
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -872,6 +919,20 @@ export const TextbookCleanExplorer: React.FC<TextbookCleanExplorerProps> = ({
                                 <Sparkles className="h-3.5 w-3.5" />
                                 <span>Tạo đề</span>
                               </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  dispatchCardAction('tutor', {
+                                    text: fcText,
+                                    pageNumber: fc.source_page,
+                                    label: fc.name,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                              >
+                                <MessageCircle className="h-3.5 w-3.5" />
+                                <span>Hỏi Gia sư AI</span>
+                              </button>
                             </div>
                           </div>
 
@@ -992,6 +1053,20 @@ export const TextbookCleanExplorer: React.FC<TextbookCleanExplorerProps> = ({
                                 >
                                   <Sparkles className="h-3.5 w-3.5" />
                                   <span>Tạo đề</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    dispatchCardAction('tutor', {
+                                      text: blockText,
+                                      pageNumber: block.source_page,
+                                      label: block.heading,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                                >
+                                  <MessageCircle className="h-3.5 w-3.5" />
+                                  <span>Hỏi Gia sư AI</span>
                                 </button>
                               </div>
                             </div>

@@ -10,6 +10,8 @@ interface PdfPageCanvasProps {
   pdfDoc: PDFDocumentProxy;
   pageNumber: number;
   scale: number;
+  defaultWidth?: number;
+  defaultHeight?: number;
   isActivePage: boolean;
   selectionMode: PdfSelectionMode;
   onSwitchToSnip: () => void;
@@ -25,6 +27,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   pdfDoc,
   pageNumber,
   scale,
+  defaultWidth = 600,
+  defaultHeight = 840,
   isActivePage,
   selectionMode,
   onSwitchToSnip,
@@ -34,8 +38,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const [dimensions, setDimensions] = useState<{ width: number; height: number }>({
-    width: 600,
-    height: 840,
+    width: Math.round(defaultWidth),
+    height: Math.round(defaultHeight),
   });
   const [isScannedPage, setIsScannedPage] = useState(false);
 
@@ -135,6 +139,11 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         } catch {
           // Ignore
         }
+      }
+      const c = canvasRef.current;
+      if (c) {
+        c.width = 0;
+        c.height = 0;
       }
     };
   }, [pdfDoc, pageNumber, scale]);

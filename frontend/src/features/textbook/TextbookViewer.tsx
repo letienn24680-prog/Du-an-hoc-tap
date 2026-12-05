@@ -19,6 +19,7 @@ import {
   Loader2,
   CheckCircle2,
   BookMarked,
+  PanelLeft,
 } from 'lucide-react';
 import { registerTrackedObjectUrl } from '../../lib/api';
 import { supabase } from '../../lib/supabase';
@@ -33,6 +34,7 @@ import { TextbookUploadZone, uploadTextbookRecordToCloud } from './TextbookUploa
 import { FloatingSelectionToolbar } from './FloatingSelectionToolbar';
 import { KnowledgeCart } from './KnowledgeCart';
 import { PdfPageCanvas, type PdfSelectionMode } from './PdfPageCanvas';
+import { PdfThumbnailStrip } from './PdfThumbnailStrip';
 import {
   fileToDataUrl,
   normalizeVietnameseText,
@@ -40,6 +42,7 @@ import {
   validateUploadedFile,
 } from './pdfUtils';
 import { autoIndexPdfDocument } from './smartTextbookEngine';
+import type { TextbookIndex } from '../../types';
 
 type SourceTab = 'pdf' | 'paste';
 
@@ -48,6 +51,37 @@ interface StoredTextbookRow {
   title: string;
   subject: string;
   storage_path: string;
+  toc_json?: TextbookIndex | null;
+}
+
+/**
+ * Compute full 1..numPages render set: all currently visible pages ± `overscan` pages
+ * plus `currentPage` ± `overscan` pages so placeholders outside this buffer stay lightweight.
+ */
+export function computeVirtualizedPageRange(
+  visiblePages: Iterable<number>,
+  currentPage: number,
+  numPages: number,
+  overscan = 2
+): Set<number> {
+  const result = new Set<number>();
+  if (numPages <= 0) return result;
+
+  const addWindow = (center: number) => {
+    const start = Math.max(1, center - overscan);
+    const end = Math.min(numPages, center + overscan);
+    for (let p = start; p <= end; p += 1) {
+      result.add(p);
+    }
+  };
+
+  addWindow(Math.max(1, Math.min(numPages, currentPage || 1)));
+  for (const vp of visiblePages) {
+    if (vp >= 1 && vp <= numPages) {
+      addWindow(vp);
+    }
+  }
+  return result;
 }
 
 export const TextbookViewer: React.FC = () => {
@@ -80,13 +114,27 @@ export const TextbookViewer: React.FC = () => {
   const setActiveSubTab = useStudioStore((s) => s.setActiveSubTab);
   const initializeNotebookFromIndex = useCleanerStore((s) => s.initializeNotebookFromIndex);
   const selectedCleanerLessonId = useCleanerStore((s) => s.selectedLessonId);
+  const cleanerOrderedIds = useCleanerStore((s) => s.orderedIds);
+  const cleanerSkeletonLoading = useCleanerStore((s) => s.skeletonLoading);
   const { activeResumeBanner, setActiveResumeBanner, resetCheckpoint } = useCheckpointStore();
 
-  const [viewMode, setViewMode] = useState<'original' | 'notebook'>('original');
+  // Default view is ALWAYS "Sổ tay Lý thuyết & Công thức" (Chapter -> Lesson TOC)
+  const [viewMode, setViewMode] = useState<'original' | 'notebook'>('notebook');
   const [activeSupabaseTextbookId, setActiveSupabaseTextbookId] = useState<string | null>(null);
   const [cloudUploadStatus, setCloudUploadStatus] = useState<string | null>(null);
   const [sourceTab, setSourceTab] = useState<SourceTab>('pdf');
   const [tocOpen, setTocOpen] = useState(false);
+  const [showThumbnails, setShowThumbnails] = useState(false);
+  const [pageInputVal, setPageInputVal] = useState<string>(String(currentPage || 1));
+  const [basePageSize, setBasePageSize] = useState<{ width: number; height: number }>({
+    width: 595,
+    height: 842,
+  });
+  const [visiblePages, setVisiblePages] = useState<number[]>([1]);
+
+  const pdfScrollRef = useRef<HTMLDivElement | null>(null);
+  const pageElRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const programmaticScrollUntilRef = useRef<number>(0);
 
   const currentSubjectLabel =
     textbookIndex?.subject ||
@@ -99,12 +147,21 @@ export const TextbookViewer: React.FC = () => {
     ? pdfTitle
     : textbookIndex?.book_title || 'Chưa chọn sách PDF';
 
-  // Switch to PDF viewer automatically when a PDF jump occurs
   useEffect(() => {
-    if (activeStudyContext?.sourceKind === 'pdf' && pdfDoc) {
+    setPageInputVal(String(currentPage || 1));
+  }, [currentPage]);
+
+  // Keep user inside current view unless explicit PDF-crop/jump in Original PDF viewer
+  useEffect(() => {
+    if (activeStudyContext?.sourceKind === 'pdf' && pdfDoc && viewMode === 'original') {
       setSourceTab('pdf');
+      const targetEl = pageElRefs.current.get(currentPage);
+      if (targetEl) {
+        programmaticScrollUntilRef.current = Date.now() + 450;
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     }
-  }, [activeStudyContext?.revision, activeStudyContext?.sourceKind, pdfDoc]);
+  }, [activeStudyContext?.revision, activeStudyContext?.sourceKind, pdfDoc, viewMode, currentPage]);
 
   const [scale, setScale] = useState<number>(() =>
     typeof window !== 'undefined' && window.innerWidth < 640 ? 0.85 : 1.05
@@ -146,8 +203,10 @@ export const TextbookViewer: React.FC = () => {
     buffer: ArrayBuffer,
     title: string,
     password?: string,
-    objectUrl?: string
+    objectUrl?: string,
+    explicitTextbookId?: string | null
   ) => {
+    const resolvedBookId = explicitTextbookId ?? activeSupabaseTextbookId;
     setLoadingPdf(true);
     setPdfError(null);
     setPasswordNeeded(false);
@@ -166,6 +225,18 @@ export const TextbookViewer: React.FC = () => {
         password: password || undefined,
       });
       const loaded = await task.promise;
+
+      try {
+        const firstPage = await loaded.getPage(1);
+        const vp = firstPage.getViewport({ scale: 1 });
+        if (vp.width > 0 && vp.height > 0) {
+          setBasePageSize({ width: vp.width, height: vp.height });
+        }
+      } catch {
+        // Keep A4 fallback dimensions
+      }
+
+      setVisiblePages([1]);
       setActivePdfSession({
         pdfDoc: loaded,
         fileName: title,
@@ -173,14 +244,19 @@ export const TextbookViewer: React.FC = () => {
       });
       setLoadingPdf(false);
 
-      // Run SHA-256 Auto-Indexer asynchronously without blocking PDF rendering
-      setIndexStatus({ state: 'hashing', message: 'Đang kiểm tra chỉ mục SHA-256...' });
+      // Run SHA-256 Auto-Indexer across 100% of pages with client-side fallback
+      setIndexStatus({
+        state: 'hashing',
+        message: `Đang kiểm tra chỉ mục SHA-256 (${loaded.numPages} trang)...`,
+      });
       try {
         const res = await autoIndexPdfDocument({
           pdfDoc: loaded,
           fileBuffer: buffer,
           fileName: title,
           userId: user?.id,
+          textbookId: resolvedBookId,
+          subjectHint: currentSubjectLabel,
           onStatus: (msg) => setIndexStatus({ state: 'indexing', message: msg }),
         });
         setTextbookIndex(res.index, res.index.is_scanned);
@@ -188,17 +264,17 @@ export const TextbookViewer: React.FC = () => {
           state: 'ready',
           fromCache: res.fromCache,
           message: res.fromCache
-            ? `Đã nạp mục lục từ Cache (<100ms) • Độ lệch trang: ${res.index.page_offset >= 0 ? '+' : ''}${res.index.page_offset}`
-            : `Đã lập chỉ mục ${res.index.chapters.length} chương • Độ lệch trang: ${res.index.page_offset >= 0 ? '+' : ''}${res.index.page_offset}`,
+            ? `Đã nạp mục lục từ Cache • Độ lệch trang: ${res.index.page_offset >= 0 ? '+' : ''}${res.index.page_offset}`
+            : `Đã lập chỉ mục ${res.index.chapters.length} chương (${loaded.numPages} trang) • Độ lệch: ${res.index.page_offset >= 0 ? '+' : ''}${res.index.page_offset}`,
         });
-        void initializeNotebookFromIndex(res.index, activeSupabaseTextbookId);
+        void initializeNotebookFromIndex(res.index, resolvedBookId);
       } catch (indexErr) {
         setIndexStatus({
           state: 'error',
           message:
             indexErr instanceof Error
               ? `Không thể tự lập mục lục: ${indexErr.message}`
-              : 'Không thể tự lập mục lục tự động (bạn vẫn xem và cắt PDF bình thường).',
+              : 'Không thể tự lập mục lục tự động (bạn vẫn xem Bản gốc PDF bình thường).',
         });
       }
     } catch (err) {
@@ -230,6 +306,7 @@ export const TextbookViewer: React.FC = () => {
     if (check.kind === 'image') {
       const dataUrl = await fileToDataUrl(file);
       setPasteImage(dataUrl);
+      setViewMode('original');
       setSourceTab('paste');
       return;
     }
@@ -265,14 +342,11 @@ export const TextbookViewer: React.FC = () => {
       }
     }
 
+    // Always default to "Sổ tay Lý thuyết & Công thức" (Chapter -> Lesson TOC) when opening a book
+    setViewMode('notebook');
+    useCleanerStore.getState().setExplorerScreen('overview');
     setSourceTab('pdf');
-    await loadPdfDocument(buffer, file.name, undefined, objectUrl);
-    if (uploadedTextbookId) {
-      const latestIndex = useTextbookStore.getState().textbookIndex;
-      if (latestIndex) {
-        void initializeNotebookFromIndex(latestIndex, uploadedTextbookId);
-      }
-    }
+    await loadPdfDocument(buffer, file.name, undefined, objectUrl, uploadedTextbookId);
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -298,7 +372,7 @@ export const TextbookViewer: React.FC = () => {
       }
       const resp = await fetch(data.signedUrl);
       const buffer = await resp.arrayBuffer();
-      await loadPdfDocument(buffer, row.title);
+      await loadPdfDocument(buffer, row.title, undefined, undefined, row.id);
     } catch {
       setLoadingPdf(false);
       setPdfError('Lỗi tải PDF từ Supabase Storage.');
@@ -312,24 +386,32 @@ export const TextbookViewer: React.FC = () => {
     const resume = pendingOpenResume;
     requestOpenTextbook(null, null);
 
+    // Always open inside "Sổ tay Lý thuyết & Công thức" as main view
+    setViewMode('notebook');
+    setSourceTab('pdf');
     if (resume?.lessonId) {
-      setViewMode('notebook');
       useCleanerStore.getState().setSelectedLessonId(resume.lessonId);
       useCleanerStore.getState().setExplorerScreen('detail');
     } else {
-      setViewMode('original');
-      setSourceTab('pdf');
+      useCleanerStore.getState().setExplorerScreen('overview');
     }
 
     void supabase
       .from('textbooks')
-      .select('id, title, subject, storage_path')
+      .select('id, title, subject, storage_path, toc_json')
       .eq('id', targetId)
       .eq('user_id', user.id)
       .maybeSingle()
       .then(({ data }) => {
-        if (data?.storage_path) {
-          void handleOpenSupabasePdf(data as StoredTextbookRow).then(() => {
+        const row = data as StoredTextbookRow | null;
+        if (!row) return;
+        setActiveSupabaseTextbookId(row.id);
+        if (row.toc_json && Array.isArray(row.toc_json.chapters) && row.toc_json.chapters.length > 0) {
+          setTextbookIndex(row.toc_json, row.toc_json.is_scanned);
+          void initializeNotebookFromIndex(row.toc_json, row.id);
+        }
+        if (row.storage_path) {
+          void handleOpenSupabasePdf(row).then(() => {
             if (!resume?.lessonId && resume?.pdfPage && resume.pdfPage >= 1) {
               setCurrentPage(resume.pdfPage);
             }
@@ -396,15 +478,75 @@ export const TextbookViewer: React.FC = () => {
     }
   };
 
-  // Windowed page list: currentPage - 1 .. currentPage + 1 (max 3 pages rendered in DOM)
-  const windowedPages = useMemo(() => {
+  // Full 1..numPages virtualized page list + IntersectionObserver tracking
+  const allPageNumbers = useMemo(() => {
     if (!pdfDoc || numPages <= 0) return [];
-    const pages: number[] = [];
-    for (let p = Math.max(1, currentPage - 1); p <= Math.min(numPages, currentPage + 1); p += 1) {
-      pages.push(p);
+    return Array.from({ length: numPages }, (_, idx) => idx + 1);
+  }, [pdfDoc, numPages]);
+
+  const renderedPagesSet = useMemo(
+    () => computeVirtualizedPageRange(visiblePages, currentPage, numPages, 2),
+    [visiblePages, currentPage, numPages]
+  );
+
+  const jumpToPdfPage = (targetPage: number) => {
+    if (!pdfDoc || numPages <= 0) return;
+    const clamped = Math.max(1, Math.min(numPages, Math.round(targetPage)));
+    programmaticScrollUntilRef.current = Date.now() + 500;
+    setCurrentPage(clamped);
+    setPageInputVal(String(clamped));
+    setVisiblePages([clamped]);
+    const el = pageElRefs.current.get(clamped);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-    return pages;
-  }, [pdfDoc, numPages, currentPage]);
+  };
+
+  // Observe ALL 1..numPages placeholder containers via IntersectionObserver to render visible ± 2 pages
+  useEffect(() => {
+    if (viewMode !== 'original' || sourceTab !== 'pdf' || !pdfDoc || numPages <= 0) {
+      return;
+    }
+    const rootEl = pdfScrollRef.current;
+    if (!rootEl || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+
+    const activeVisible = new Set<number>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const pg = Number((entry.target as HTMLElement).dataset.pageNumber || 0);
+          if (!pg) continue;
+          if (entry.isIntersecting) {
+            activeVisible.add(pg);
+          } else {
+            activeVisible.delete(pg);
+          }
+        }
+        const sortedVisible = Array.from(activeVisible).sort((a, b) => a - b);
+        if (sortedVisible.length > 0) {
+          setVisiblePages(sortedVisible);
+          if (Date.now() > programmaticScrollUntilRef.current) {
+            const middle = sortedVisible[Math.floor(sortedVisible.length / 2)];
+            setCurrentPage(middle);
+          }
+        }
+      },
+      {
+        root: rootEl,
+        rootMargin: '500px 0px',
+        threshold: [0, 0.2, 0.5],
+      }
+    );
+
+    allPageNumbers.forEach((pNum) => {
+      const el = pageElRefs.current.get(pNum);
+      if (el) observer.observe(el);
+    });
+
+    return () => observer.disconnect();
+  }, [viewMode, sourceTab, pdfDoc, numPages, allPageNumbers, scale, setCurrentPage]);
 
   // Semantic Checkpoint Autosave (saves page & lesson — only when a user PDF is active)
   const checkpointItemId = activeSupabaseTextbookId || `pdf_${pdfTitle || 'doc'}`;
@@ -433,19 +575,8 @@ export const TextbookViewer: React.FC = () => {
       {/* Top Source Switcher & Original / Clean Notebook View Mode Toggle */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-2.5 py-2 sm:px-3">
         <div className="flex flex-wrap items-center gap-2">
-          {/* 2-mode switcher: Bản gốc PDF <-> Sổ tay Lý thuyết & Công thức */}
+          {/* 2-mode switcher: Sổ tay Lý thuyết & Công thức (default) <-> Bản gốc PDF */}
           <div className="flex items-center gap-1 rounded-lg bg-indigo-100/80 p-0.5 text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => setViewMode('original')}
-              className={`rounded-md px-2.5 py-1 transition ${
-                viewMode === 'original'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-indigo-800 hover:bg-indigo-200/50'
-              }`}
-            >
-              Bản gốc PDF
-            </button>
             <button
               type="button"
               onClick={() => {
@@ -460,7 +591,18 @@ export const TextbookViewer: React.FC = () => {
                   : 'text-indigo-800 hover:bg-indigo-200/50'
               }`}
             >
-              Sổ tay Lý thuyết & Công thức
+              Sổ tay Lý thuyết &amp; Công thức
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('original')}
+              className={`rounded-md px-2.5 py-1 transition ${
+                viewMode === 'original'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-indigo-800 hover:bg-indigo-200/50'
+              }`}
+            >
+              Bản gốc PDF
             </button>
           </div>
 
@@ -519,11 +661,44 @@ export const TextbookViewer: React.FC = () => {
         )}
 
       {viewMode === 'notebook' ? (
-        <TextbookCleanExplorer
-          bookTitle={currentBookHeaderLabel}
-          bookSubtitle={`${currentSubjectLabel} • ${currentSeriesLabel}`}
-          onSwitchToPdf={() => setUploadDrawerOpen(true)}
-        />
+        !pdfDoc &&
+        !loadingPdf &&
+        cleanerOrderedIds.length === 0 &&
+        !cleanerSkeletonLoading &&
+        indexStatus.state !== 'hashing' &&
+        indexStatus.state !== 'indexing' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50 p-3 sm:p-5">
+            {user ? (
+              <TextbookUploadZone
+                userId={user.id}
+                onBookReady={(bookId) => requestOpenTextbook(bookId)}
+              />
+            ) : (
+              <div className="mx-auto max-w-md rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-center">
+                <FileUp className="mx-auto h-9 w-9 text-indigo-500" />
+                <h4 className="mt-2 text-sm font-bold text-slate-900">
+                  Mở file PDF Sách Giáo Khoa của bạn
+                </h4>
+                <p className="mt-1 text-xs text-slate-500">
+                  Đăng nhập để tải lên và lưu trữ SGK PDF riêng theo tài khoản đám mây.
+                </p>
+              </div>
+            )}
+          </div>
+        ) : (
+          <TextbookCleanExplorer
+            bookTitle={currentBookHeaderLabel}
+            bookSubtitle={`${currentSubjectLabel} • ${currentSeriesLabel}`}
+            isLoadingBook={
+              loadingPdf ||
+              indexStatus.state === 'hashing' ||
+              indexStatus.state === 'indexing'
+            }
+            loadingStatusMessage={indexStatus.message}
+            onSwitchToPdf={() => setUploadDrawerOpen(true)}
+            onOpenOriginalPdf={() => setViewMode('original')}
+          />
+        )
       ) : (
         <>
 
@@ -611,12 +786,26 @@ export const TextbookViewer: React.FC = () => {
             </div>
 
             {pdfDoc && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowThumbnails((v) => !v)}
+                  className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold ${
+                    showThumbnails
+                      ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                  }`}
+                  title="Hiện / Ẩn thanh trang thu nhỏ"
+                >
+                  <PanelLeft className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Thu nhỏ</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => setScale((s) => Math.max(0.6, +(s - 0.15).toFixed(2)))}
                   className="rounded border border-slate-200 p-1 hover:bg-slate-100"
-                  title="Thu nhỏ"
+                  title="Thu nhỏ trang"
                 >
                   <ZoomOut className="h-3.5 w-3.5" />
                 </button>
@@ -627,7 +816,7 @@ export const TextbookViewer: React.FC = () => {
                   type="button"
                   onClick={() => setScale((s) => Math.min(2.4, +(s + 0.15).toFixed(2)))}
                   className="rounded border border-slate-200 p-1 hover:bg-slate-100"
-                  title="Phóng to"
+                  title="Phóng to trang"
                 >
                   <ZoomIn className="h-3.5 w-3.5" />
                 </button>
@@ -635,28 +824,36 @@ export const TextbookViewer: React.FC = () => {
                 <div className="ml-1 flex items-center gap-1">
                   <button
                     type="button"
+                    aria-label="Trang trước"
                     disabled={currentPage <= 1}
-                    onClick={() => setCurrentPage(Math.max(1, currentPage - 1))}
+                    onClick={() => jumpToPdfPage(currentPage - 1)}
                     className="rounded border border-slate-200 p-1 disabled:opacity-40"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
                   </button>
                   <input
                     type="number"
+                    aria-label="Số trang hiện tại"
                     min={1}
                     max={numPages}
-                    value={currentPage}
+                    value={pageInputVal}
                     onChange={(e) => {
-                      const val = Number(e.target.value);
-                      if (val >= 1 && val <= numPages) setCurrentPage(val);
+                      const raw = e.target.value;
+                      setPageInputVal(raw);
+                      const val = Number(raw);
+                      if (val >= 1 && val <= numPages) {
+                        jumpToPdfPage(val);
+                      }
                     }}
+                    onBlur={() => setPageInputVal(String(currentPage))}
                     className="w-12 rounded border border-slate-200 px-1 py-0.5 text-center text-xs"
                   />
                   <span className="text-slate-500">/ {numPages}</span>
                   <button
                     type="button"
+                    aria-label="Trang tiếp theo"
                     disabled={currentPage >= numPages}
-                    onClick={() => setCurrentPage(Math.min(numPages, currentPage + 1))}
+                    onClick={() => jumpToPdfPage(currentPage + 1)}
                     className="rounded border border-slate-200 p-1 disabled:opacity-40"
                   >
                     <ChevronRight className="h-3.5 w-3.5" />
@@ -722,6 +919,7 @@ export const TextbookViewer: React.FC = () => {
                                   type="button"
                                   onClick={() => {
                                     setTocOpen(false);
+                                    jumpToPdfPage(sec.pdf_page_start);
                                     void jumpToSectionOrPage({
                                       sectionId: sec.id,
                                       pdfPageStart: sec.pdf_page_start,
@@ -788,70 +986,113 @@ export const TextbookViewer: React.FC = () => {
             </form>
           )}
 
-          {/* PDF Canvas Windowed Viewport (supports Drag & Drop) */}
-          <div
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              const file = e.dataTransfer.files?.[0];
-              if (file) void processPdfFile(file);
-            }}
-            className="min-h-0 flex-1 overflow-auto bg-slate-100 p-3"
-          >
-            {loadingPdf && (
-              <div className="py-12 text-center text-sm font-medium text-slate-600">
-                Đang nạp trang SGK...
-              </div>
+          {/* Full 1..numPages PDF Viewport + Optional Thumbnail Sidebar */}
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            {pdfDoc && showThumbnails && (
+              <PdfThumbnailStrip
+                pdfDoc={pdfDoc}
+                numPages={numPages}
+                currentPage={currentPage}
+                onSelectPage={(pg) => jumpToPdfPage(pg)}
+              />
             )}
 
-            {!pdfDoc && !loadingPdf && (
-              user ? (
-                <TextbookUploadZone
-                  userId={user.id}
-                  onBookReady={(bookId) => requestOpenTextbook(bookId)}
-                />
-              ) : (
-                <div className="mx-auto max-w-md rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-center">
-                  <FileUp className="mx-auto h-9 w-9 text-indigo-500" />
-                  <h4 className="mt-2 text-sm font-bold text-slate-900">
-                    Mở file PDF Sách Giáo Khoa của bạn
-                  </h4>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Đăng nhập để tải lên và lưu trữ SGK PDF riêng theo tài khoản đám mây.
-                  </p>
+            <div
+              ref={pdfScrollRef}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                const file = e.dataTransfer.files?.[0];
+                if (file) void processPdfFile(file);
+              }}
+              className="min-h-0 flex-1 overflow-auto bg-slate-100 p-3"
+            >
+              {loadingPdf && (
+                <div className="py-12 text-center text-sm font-medium text-slate-600">
+                  Đang nạp trang SGK...
                 </div>
-              )
-            )}
+              )}
 
-            {pdfDoc &&
-              windowedPages.map((pNum) => (
-                <PdfPageCanvas
-                  key={pNum}
-                  pdfDoc={pdfDoc}
-                  pageNumber={pNum}
-                  scale={scale}
-                  isActivePage={pNum === currentPage}
-                  selectionMode={selectionMode}
-                  onSwitchToSnip={() => setSelectionMode('snip')}
-                  onTextSelected={(text, rect, pg) =>
-                    setFloatingSel({
-                      text,
-                      pos: { x: rect.left, y: rect.bottom + 8 },
-                      pageNumber: pg,
-                      sourceType: 'pdf_text',
-                    })
-                  }
-                  onImageSnipped={(action, imageBase64, pg) =>
-                    dispatchSnippetAction(action, {
-                      sourceType: 'pdf_crop',
-                      text: `Ảnh cắt từ ${pdfTitle || 'PDF SGK'} (Trang ${pg})`,
-                      imageBase64,
-                      pageNumber: pg,
-                      label: `Vùng ảnh trang ${pg}`,
-                    })
-                  }
-                />
-              ))}
+              {!pdfDoc && !loadingPdf && (
+                user ? (
+                  <TextbookUploadZone
+                    userId={user.id}
+                    onBookReady={(bookId) => requestOpenTextbook(bookId)}
+                  />
+                ) : (
+                  <div className="mx-auto max-w-md rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-center">
+                    <FileUp className="mx-auto h-9 w-9 text-indigo-500" />
+                    <h4 className="mt-2 text-sm font-bold text-slate-900">
+                      Mở file PDF Sách Giáo Khoa của bạn
+                    </h4>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Đăng nhập để tải lên và lưu trữ SGK PDF riêng theo tài khoản đám mây.
+                    </p>
+                  </div>
+                )
+              )}
+
+              {pdfDoc &&
+                allPageNumbers.map((pNum) => {
+                  const shouldRender = renderedPagesSet.has(pNum);
+                  const placeholderWidth = Math.round(basePageSize.width * scale);
+                  const placeholderHeight = Math.round(basePageSize.height * scale);
+
+                  return (
+                    <div
+                      key={pNum}
+                      data-page-number={pNum}
+                      ref={(el) => {
+                        if (el) pageElRefs.current.set(pNum, el);
+                        else pageElRefs.current.delete(pNum);
+                      }}
+                      className="flex justify-center"
+                    >
+                      {shouldRender ? (
+                        <PdfPageCanvas
+                          pdfDoc={pdfDoc}
+                          pageNumber={pNum}
+                          scale={scale}
+                          defaultWidth={placeholderWidth}
+                          defaultHeight={placeholderHeight}
+                          isActivePage={pNum === currentPage}
+                          selectionMode={selectionMode}
+                          onSwitchToSnip={() => setSelectionMode('snip')}
+                          onTextSelected={(text, rect, pg) =>
+                            setFloatingSel({
+                              text,
+                              pos: { x: rect.left, y: rect.bottom + 8 },
+                              pageNumber: pg,
+                              sourceType: 'pdf_text',
+                            })
+                          }
+                          onImageSnipped={(action, imageBase64, pg) =>
+                            dispatchSnippetAction(action, {
+                              sourceType: 'pdf_crop',
+                              text: `Ảnh cắt từ ${pdfTitle || 'PDF SGK'} (Trang ${pg})`,
+                              imageBase64,
+                              pageNumber: pg,
+                              label: `Vùng ảnh trang ${pg}`,
+                            })
+                          }
+                        />
+                      ) : (
+                        <div
+                          className="my-3 flex flex-col items-center justify-center rounded-lg border border-slate-200 bg-white/80 text-xs text-slate-400 shadow-xs"
+                          style={{
+                            width: `${placeholderWidth}px`,
+                            height: `${placeholderHeight}px`,
+                          }}
+                        >
+                          <span className="font-semibold">
+                            Trang {pNum} / {numPages}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
           </div>
         </div>
       )}

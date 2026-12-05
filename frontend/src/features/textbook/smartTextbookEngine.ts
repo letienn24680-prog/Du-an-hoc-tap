@@ -1,5 +1,6 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { apiPost } from '../../lib/api';
+import { apiPost, isBackendOnlineMisconfigured } from '../../lib/api';
+import { indexPdfDocumentClientSide } from '../../lib/clientPdfIndexer';
 import { supabase } from '../../lib/supabase';
 import type {
   CompactTocEntry,
@@ -152,9 +153,11 @@ export async function autoIndexPdfDocument(params: {
   fileBuffer: ArrayBuffer;
   fileName: string;
   userId?: string | null;
+  textbookId?: string | null;
+  subjectHint?: string;
   onStatus?: (msg: string) => void;
 }): Promise<{ index: TextbookIndex; fromCache: boolean; sha256: string }> {
-  const { pdfDoc, fileBuffer, fileName, userId, onStatus } = params;
+  const { pdfDoc, fileBuffer, fileName, userId, textbookId, subjectHint, onStatus } = params;
   const numPages = pdfDoc.numPages;
 
   onStatus?.('Đang tính mã SHA-256 và kiểm tra bộ nhớ đệm...');
@@ -162,99 +165,155 @@ export async function autoIndexPdfDocument(params: {
 
   // 1. Check IndexedDB cache (<100ms)
   const localCached = await getCachedTextbookIndex(sha256);
-  if (localCached) {
+  if (localCached && Array.isArray(localCached.chapters) && localCached.chapters.length > 0) {
     return {
-      index: { ...localCached, file_hash: sha256, num_pages: numPages },
+      index: {
+        ...localCached,
+        subject: subjectHint || localCached.subject,
+        file_hash: sha256,
+        num_pages: numPages,
+      },
       fromCache: true,
       sha256,
     };
   }
 
-  // 2. Check Supabase textbooks table cache by file_hash
+  // 2. Check Supabase textbooks table cache by textbookId or file_hash
   if (supabase && userId) {
-    const { data } = await supabase
-      .from('textbooks')
-      .select('toc_json')
-      .eq('user_id', userId)
-      .eq('file_hash', sha256)
-      .maybeSingle();
+    let remoteToc: TextbookIndex | null = null;
+    if (textbookId) {
+      const { data } = await supabase
+        .from('textbooks')
+        .select('toc_json')
+        .eq('user_id', userId)
+        .eq('id', textbookId)
+        .maybeSingle();
+      if (data?.toc_json) {
+        remoteToc = data.toc_json as TextbookIndex;
+      }
+    }
+    if (!remoteToc) {
+      const { data } = await supabase
+        .from('textbooks')
+        .select('toc_json')
+        .eq('user_id', userId)
+        .eq('file_hash', sha256)
+        .maybeSingle();
+      if (data?.toc_json) {
+        remoteToc = data.toc_json as TextbookIndex;
+      }
+    }
 
-    if (data?.toc_json) {
-      const remoteIndex = data.toc_json as TextbookIndex;
-      await saveCachedTextbookIndex(sha256, remoteIndex);
+    if (remoteToc && Array.isArray(remoteToc.chapters) && remoteToc.chapters.length > 0) {
+      await saveCachedTextbookIndex(sha256, remoteToc);
       return {
-        index: { ...remoteIndex, file_hash: sha256, num_pages: numPages },
+        index: {
+          ...remoteToc,
+          subject: subjectHint || remoteToc.subject,
+          file_hash: sha256,
+          num_pages: numPages,
+        },
         fromCache: true,
         sha256,
       };
     }
   }
 
-  // 3. Probe text density of the first 12 pages
-  onStatus?.('Đang kiểm tra cấu trúc văn bản / scan của 12 trang đầu...');
-  const probeLimit = Math.min(12, numPages);
-  const probedTexts: Array<{ page_number: number; text: string }> = [];
-  let totalProbeChars = 0;
+  // 3. Try backend AI indexer when backend is configured; fallback seamlessly to full client-side indexer
+  let parsedIndex: TextbookIndex | null = null;
+  const backendMisconfigured = isBackendOnlineMisconfigured();
 
-  for (let p = 1; p <= probeLimit; p += 1) {
-    const txt = await extractPageNormalizedText(pdfDoc, p);
-    totalProbeChars += txt.length;
-    probedTexts.push({ page_number: p, text: txt });
-  }
+  if (!backendMisconfigured) {
+    onStatus?.('Đang kiểm tra cấu trúc văn bản / scan của 12 trang đầu...');
+    const probeLimit = Math.min(12, numPages);
+    const probedTexts: Array<{ page_number: number; text: string }> = [];
+    let totalProbeChars = 0;
 
-  let parsedIndex: TextbookIndex;
-
-  if (totalProbeChars >= 100) {
-    // Case A: Text-layer PDF
-    onStatus?.('Đang đọc Mục lục và đối chiếu bù lệch trang thực tế...');
-    const outlineItems = await extractOutlineItems(pdfDoc);
-    const tocPages = probedTexts.slice(0, Math.min(10, numPages));
-
-    const samplePages: Array<{ page_number: number; text: string }> = [];
-    const sampleEnd = Math.min(30, numPages);
-    for (let p = 11; p <= sampleEnd; p += 1) {
-      const cachedProbe = probedTexts.find((item) => item.page_number === p);
-      const txt = cachedProbe ? cachedProbe.text : await extractPageNormalizedText(pdfDoc, p);
-      samplePages.push({ page_number: p, text: txt });
+    for (let p = 1; p <= probeLimit; p += 1) {
+      const txt = await extractPageNormalizedText(pdfDoc, p);
+      totalProbeChars += txt.length;
+      probedTexts.push({ page_number: p, text: txt });
     }
 
-    parsedIndex = await apiPost<TextbookIndex>('/api/textbook/parse-toc', {
-      file_name: fileName,
-      num_pages: numPages,
-      outline_items: outlineItems,
-      toc_pages: tocPages,
-      sample_content_pages: samplePages,
-    });
-    parsedIndex.is_scanned = false;
-  } else {
-    // Case B: Scanned PDF (< 100 chars across first 12 pages) -> render <= 8 pages as 1200px JPEG
-    const visionLimit = Math.min(8, numPages);
-    onStatus?.(`Phát hiện PDF bản scan — đang gửi ${visionLimit} trang đầu tới Gemini Vision...`);
-    const pageImages: Array<{ page_number: number; image_base64: string }> = [];
-    for (let p = 1; p <= visionLimit; p += 1) {
-      const img = await renderPageToJpegBase64(pdfDoc, p, 1200, 0.82);
-      if (img) pageImages.push({ page_number: p, image_base64: img });
-    }
+    try {
+      if (totalProbeChars >= 100) {
+        onStatus?.('Đang đọc Mục lục và đối chiếu bù lệch trang thực tế...');
+        const outlineItems = await extractOutlineItems(pdfDoc);
+        const tocPages = probedTexts.slice(0, Math.min(10, numPages));
 
-    parsedIndex = await apiPost<TextbookIndex>('/api/textbook/parse-toc-vision', {
-      file_name: fileName,
-      num_pages: numPages,
-      page_images: pageImages,
-    });
-    parsedIndex.is_scanned = true;
+        const samplePages: Array<{ page_number: number; text: string }> = [];
+        const sampleEnd = Math.min(30, numPages);
+        for (let p = 11; p <= sampleEnd; p += 1) {
+          const cachedProbe = probedTexts.find((item) => item.page_number === p);
+          const txt = cachedProbe ? cachedProbe.text : await extractPageNormalizedText(pdfDoc, p);
+          samplePages.push({ page_number: p, text: txt });
+        }
+
+        parsedIndex = await apiPost<TextbookIndex>('/api/textbook/parse-toc', {
+          file_name: fileName,
+          num_pages: numPages,
+          outline_items: outlineItems,
+          toc_pages: tocPages,
+          sample_content_pages: samplePages,
+        });
+        parsedIndex.is_scanned = false;
+      } else {
+        const visionLimit = Math.min(8, numPages);
+        onStatus?.(`Phát hiện PDF bản scan — đang gửi ${visionLimit} trang đầu tới Gemini Vision...`);
+        const pageImages: Array<{ page_number: number; image_base64: string }> = [];
+        for (let p = 1; p <= visionLimit; p += 1) {
+          const img = await renderPageToJpegBase64(pdfDoc, p, 1200, 0.82);
+          if (img) pageImages.push({ page_number: p, image_base64: img });
+        }
+
+        parsedIndex = await apiPost<TextbookIndex>('/api/textbook/parse-toc-vision', {
+          file_name: fileName,
+          num_pages: numPages,
+          page_images: pageImages,
+        });
+        parsedIndex.is_scanned = true;
+      }
+    } catch {
+      parsedIndex = null;
+    }
   }
 
+  // Fallback or primary client-side indexing scanning 100% of 1..numPages
+  if (!parsedIndex || !Array.isArray(parsedIndex.chapters) || parsedIndex.chapters.length === 0) {
+    parsedIndex = await indexPdfDocumentClientSide({
+      pdfDoc,
+      fileName,
+      subjectHint,
+      onStatus,
+    });
+  }
+
+  if (subjectHint && (!parsedIndex.subject || parsedIndex.subject === 'SGK PDF')) {
+    parsedIndex.subject = subjectHint;
+  }
   parsedIndex.file_hash = sha256;
   parsedIndex.num_pages = numPages;
 
   // Save to IndexedDB and Supabase cache
   await saveCachedTextbookIndex(sha256, parsedIndex);
   if (supabase && userId) {
-    await supabase
-      .from('textbooks')
-      .update({ toc_json: parsedIndex, file_hash: sha256, page_count: numPages })
-      .eq('user_id', userId)
-      .eq('title', fileName);
+    const totalLessons = parsedIndex.chapters.reduce((sum, ch) => sum + ch.lessons.length, 0);
+    const updatePayload = {
+      toc_json: parsedIndex,
+      file_hash: sha256,
+      file_sha256: sha256,
+      page_count: numPages,
+      page_offset: parsedIndex.page_offset || 0,
+      total_chapters: parsedIndex.chapters.length,
+      total_lessons: totalLessons,
+      index_status: 'done',
+    };
+    const query = supabase.from('textbooks').update(updatePayload).eq('user_id', userId);
+    if (textbookId) {
+      await query.eq('id', textbookId);
+    } else {
+      await query.eq('title', fileName);
+    }
   }
 
   return { index: parsedIndex, fromCache: false, sha256 };

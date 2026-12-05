@@ -9,7 +9,8 @@ import {
   sortCleanLessons,
   sortTheoryBlocks,
 } from '../features/textbook/textbookCleanerEngine';
-import { apiPost } from '../lib/api';
+import { apiPost, isBackendOnlineMisconfigured } from '../lib/api';
+import { extractCleanLessonClientSide } from '../lib/clientPdfIndexer';
 import { supabase } from '../lib/supabase';
 import type {
   CleanLessonRecord,
@@ -264,22 +265,39 @@ async function processSingleLesson(lessonId: string, expectedEpoch: number): Pro
         isScannedPdf: tbState.isScannedPdf,
       });
 
-      const res = await apiPost<CleanLessonExtractApiResponse>('/api/cleaner/extract-lesson', {
-        lesson_id: lesson.id,
-        subject: state.subject,
-        chapter_index: lesson.chapter_index,
-        chapter_title: lesson.chapter_title,
-        lesson_index: lesson.lesson_index,
-        lesson_title: lesson.lesson_title,
-        next_lesson_title: lesson.next_lesson_title || null,
-        pdf_page_start: lesson.pdf_page_start,
-        pdf_page_end: lesson.pdf_page_end,
-        printed_page_start: lesson.printed_page_start,
-        printed_page_end: lesson.printed_page_end,
-        page_offset: state.pageOffset,
-        pages_text: payload.pages_text,
-        pages_images: payload.pages_images,
-      });
+      let res: CleanLessonExtractApiResponse;
+      if (isBackendOnlineMisconfigured()) {
+        res = await extractCleanLessonClientSide({
+          lesson,
+          pagesText: payload.pages_text,
+          subject: state.subject,
+        });
+      } else {
+        try {
+          res = await apiPost<CleanLessonExtractApiResponse>('/api/cleaner/extract-lesson', {
+            lesson_id: lesson.id,
+            subject: state.subject,
+            chapter_index: lesson.chapter_index,
+            chapter_title: lesson.chapter_title,
+            lesson_index: lesson.lesson_index,
+            lesson_title: lesson.lesson_title,
+            next_lesson_title: lesson.next_lesson_title || null,
+            pdf_page_start: lesson.pdf_page_start,
+            pdf_page_end: lesson.pdf_page_end,
+            printed_page_start: lesson.printed_page_start,
+            printed_page_end: lesson.printed_page_end,
+            page_offset: state.pageOffset,
+            pages_text: payload.pages_text,
+            pages_images: payload.pages_images,
+          });
+        } catch {
+          res = await extractCleanLessonClientSide({
+            lesson,
+            pagesText: payload.pages_text,
+            subject: state.subject,
+          });
+        }
+      }
 
       if (expectedEpoch !== activeSessionEpoch) return null;
 
@@ -410,20 +428,24 @@ export const useCleanerStore = create<CleanerState>((set, get) => ({
       ...(isDifferentBook ? { explorerScreen: 'overview' as const } : {}),
     });
 
-    // Step 1: Build hard numeric skeleton via backend (with instant local fallback)
+    // Step 1: Build hard numeric skeleton via backend (skip fetch if online without deployed backend, instant local fallback)
     let skeleton: CleanLessonRecord[] = [];
-    try {
-      const apiRes = await apiPost<CleanSkeletonApiResponse>('/api/cleaner/build-skeleton', {
-        textbook_key: textbookKey,
-        book_title: index.book_title,
-        subject: index.subject,
-        page_offset: index.page_offset || 0,
-        num_pages: Math.max(1, index.num_pages || 100),
-        chapters: index.chapters,
-      });
-      skeleton = sortCleanLessons(apiRes.lessons || []);
-    } catch {
+    if (isBackendOnlineMisconfigured()) {
       skeleton = buildLocalLessonSkeleton(index, textbookKey);
+    } else {
+      try {
+        const apiRes = await apiPost<CleanSkeletonApiResponse>('/api/cleaner/build-skeleton', {
+          textbook_key: textbookKey,
+          book_title: index.book_title,
+          subject: index.subject,
+          page_offset: index.page_offset || 0,
+          num_pages: Math.max(1, index.num_pages || 100),
+          chapters: index.chapters,
+        });
+        skeleton = sortCleanLessons(apiRes.lessons || []);
+      } catch {
+        skeleton = buildLocalLessonSkeleton(index, textbookKey);
+      }
     }
 
     if (epoch !== activeSessionEpoch) return;

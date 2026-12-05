@@ -465,6 +465,8 @@ async function defaultIndexUploadedPdf(params: {
       fileBuffer: buffer,
       fileName: file.name,
       userId,
+      textbookId,
+      subjectHint: subject,
     });
 
     if (supabase) {
