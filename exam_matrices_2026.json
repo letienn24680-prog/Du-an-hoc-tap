@@ -1,0 +1,600 @@
+{
+  "version": "2026.1",
+  "cognitive_ratios": {
+    "nhan_biet": 40,
+    "thong_hieu": 30,
+    "van_dung": 30
+  },
+  "subjects": [
+    {
+      "code": "toan",
+      "label": "Toán",
+      "aliases": ["toán", "toán 12", "toan"],
+      "supports_short_answer": true,
+      "supports_true_false": true,
+      "essay_only": false
+    },
+    {
+      "code": "ngu_van",
+      "label": "Ngữ văn",
+      "aliases": ["ngữ văn", "văn", "ngu van"],
+      "supports_short_answer": false,
+      "supports_true_false": false,
+      "essay_only": true
+    },
+    {
+      "code": "vat_li",
+      "label": "Vật lí",
+      "aliases": ["vật lí", "vật lý", "vat li", "vat ly"],
+      "supports_short_answer": true,
+      "supports_true_false": true,
+      "essay_only": false
+    },
+    {
+      "code": "hoa_hoc",
+      "label": "Hóa học",
+      "aliases": ["hóa học", "hóa", "hoa hoc"],
+      "supports_short_answer": true,
+      "supports_true_false": true,
+      "essay_only": false
+    },
+    {
+      "code": "sinh_hoc",
+      "label": "Sinh học",
+      "aliases": ["sinh học", "sinh", "sinh hoc"],
+      "supports_short_answer": true,
+      "supports_true_false": true,
+      "essay_only": false
+    },
+    {
+      "code": "dia_li",
+      "label": "Địa lí",
+      "aliases": ["địa lí", "địa lý", "dia li", "dia ly"],
+      "supports_short_answer": true,
+      "supports_true_false": true,
+      "essay_only": false
+    },
+    {
+      "code": "lich_su",
+      "label": "Lịch sử",
+      "aliases": ["lịch sử", "sử", "lich su"],
+      "supports_short_answer": false,
+      "supports_true_false": true,
+      "essay_only": false
+    },
+    {
+      "code": "gdkt_pl",
+      "label": "Giáo dục Kinh tế & Pháp luật",
+      "aliases": ["gdkt", "kinh tế và pháp luật", "giáo dục kinh tế", "gdcd", "gdkt&pl"],
+      "supports_short_answer": false,
+      "supports_true_false": true,
+      "essay_only": false
+    },
+    {
+      "code": "tin_hoc",
+      "label": "Tin học",
+      "aliases": ["tin học", "tin hoc"],
+      "supports_short_answer": false,
+      "supports_true_false": true,
+      "essay_only": false
+    },
+    {
+      "code": "cong_nghe_cn",
+      "label": "Công nghệ Công nghiệp",
+      "aliases": ["công nghệ công nghiệp", "cong nghe cong nghiep", "công nghệ cn"],
+      "supports_short_answer": false,
+      "supports_true_false": true,
+      "essay_only": false
+    },
+    {
+      "code": "cong_nghe_nn",
+      "label": "Công nghệ Nông nghiệp",
+      "aliases": ["công nghệ nông nghiệp", "cong nghe nong nghiep", "công nghệ nn"],
+      "supports_short_answer": false,
+      "supports_true_false": true,
+      "essay_only": false
+    },
+    {
+      "code": "tieng_anh",
+      "label": "Tiếng Anh",
+      "aliases": ["tiếng anh", "tieng anh", "english", "global success"],
+      "supports_short_answer": false,
+      "supports_true_false": false,
+      "essay_only": false
+    }
+  ],
+  "exam_modes": [
+    { "id": "on_nhanh", "label": "Ôn nhanh theo bài", "uses_formal_matrix": false },
+    { "id": "giua_ki_1", "label": "Giữa kỳ 1", "uses_formal_matrix": true, "default_variant": "cv_7991" },
+    { "id": "cuoi_ki_1", "label": "Cuối kỳ 1", "uses_formal_matrix": true, "default_variant": "cv_7991" },
+    { "id": "giua_ki_2", "label": "Giữa kỳ 2", "uses_formal_matrix": true, "default_variant": "cv_7991" },
+    { "id": "cuoi_ki_2", "label": "Cuối kỳ 2", "uses_formal_matrix": true, "default_variant": "cv_7991" },
+    { "id": "thi_thu_thpt_2026", "label": "Thi thử Tốt nghiệp THPT 2026", "uses_formal_matrix": true, "default_variant": "qd_764" }
+  ],
+  "standards": {
+    "qd_764": {
+      "label": "Chuẩn QĐ 764/QĐ-BGDĐT (THPT 2026)",
+      "total_points_x100": 1000,
+      "matrices": {
+        "ngu_van": {
+          "duration_minutes": 120,
+          "essay_only": true,
+          "require_outside_sgk_passage": true,
+          "requires_track_selection": false,
+          "total_generated_questions": 2,
+          "total_scored_questions": 2,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_ii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iv": {
+              "count": 2,
+              "scored_count": 2,
+              "points_each_x100": 500,
+              "total_x100": 1000,
+              "items_x100": [400, 600],
+              "item_labels": ["Đọc hiểu (ngữ liệu ngoài SGK)", "Viết (Nghị luận xã hội / Nghị luận văn học)"]
+            }
+          }
+        },
+        "toan": {
+          "duration_minutes": 90,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 22,
+          "total_scored_questions": 22,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 12, "scored_count": 12, "points_each_x100": 25, "total_x100": 300 },
+            "part_ii": { "count": 4, "scored_count": 4, "points_each_x100": 100, "total_x100": 400 },
+            "part_iii": { "count": 6, "scored_count": 6, "points_each_x100": 50, "total_x100": 300 },
+            "part_iv": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true }
+          }
+        },
+        "vat_li": {
+          "duration_minutes": 50,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 28,
+          "total_scored_questions": 28,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 18, "scored_count": 18, "points_each_x100": 25, "total_x100": 450 },
+            "part_ii": { "count": 4, "scored_count": 4, "points_each_x100": 100, "total_x100": 400 },
+            "part_iii": { "count": 6, "scored_count": 6, "points_each_x100": 25, "total_x100": 150 },
+            "part_iv": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true }
+          }
+        },
+        "hoa_hoc": {
+          "duration_minutes": 50,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 28,
+          "total_scored_questions": 28,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 18, "scored_count": 18, "points_each_x100": 25, "total_x100": 450 },
+            "part_ii": { "count": 4, "scored_count": 4, "points_each_x100": 100, "total_x100": 400 },
+            "part_iii": { "count": 6, "scored_count": 6, "points_each_x100": 25, "total_x100": 150 },
+            "part_iv": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true }
+          }
+        },
+        "sinh_hoc": {
+          "duration_minutes": 50,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 28,
+          "total_scored_questions": 28,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 18, "scored_count": 18, "points_each_x100": 25, "total_x100": 450 },
+            "part_ii": { "count": 4, "scored_count": 4, "points_each_x100": 100, "total_x100": 400 },
+            "part_iii": { "count": 6, "scored_count": 6, "points_each_x100": 25, "total_x100": 150 },
+            "part_iv": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true }
+          }
+        },
+        "dia_li": {
+          "duration_minutes": 50,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 28,
+          "total_scored_questions": 28,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 18, "scored_count": 18, "points_each_x100": 25, "total_x100": 450 },
+            "part_ii": { "count": 4, "scored_count": 4, "points_each_x100": 100, "total_x100": 400 },
+            "part_iii": { "count": 6, "scored_count": 6, "points_each_x100": 25, "total_x100": 150 },
+            "part_iv": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true }
+          }
+        },
+        "lich_su": {
+          "duration_minutes": 50,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 28,
+          "total_scored_questions": 28,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 24, "scored_count": 24, "points_each_x100": 25, "total_x100": 600 },
+            "part_ii": { "count": 4, "scored_count": 4, "points_each_x100": 100, "total_x100": 400 },
+            "part_iii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iv": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true }
+          }
+        },
+        "gdkt_pl": {
+          "duration_minutes": 50,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 28,
+          "total_scored_questions": 28,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 24, "scored_count": 24, "points_each_x100": 25, "total_x100": 600 },
+            "part_ii": { "count": 4, "scored_count": 4, "points_each_x100": 100, "total_x100": 400 },
+            "part_iii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iv": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true }
+          }
+        },
+        "cong_nghe_cn": {
+          "duration_minutes": 50,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 28,
+          "total_scored_questions": 28,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 24, "scored_count": 24, "points_each_x100": 25, "total_x100": 600 },
+            "part_ii": { "count": 4, "scored_count": 4, "points_each_x100": 100, "total_x100": 400 },
+            "part_iii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iv": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true }
+          }
+        },
+        "cong_nghe_nn": {
+          "duration_minutes": 50,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 28,
+          "total_scored_questions": 28,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 24, "scored_count": 24, "points_each_x100": 25, "total_x100": 600 },
+            "part_ii": { "count": 4, "scored_count": 4, "points_each_x100": 100, "total_x100": 400 },
+            "part_iii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iv": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true }
+          }
+        },
+        "tin_hoc": {
+          "duration_minutes": 50,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": true,
+          "total_generated_questions": 30,
+          "total_scored_questions": 28,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 24, "scored_count": 24, "points_each_x100": 25, "total_x100": 600 },
+            "part_ii": {
+              "count": 6,
+              "scored_count": 4,
+              "points_each_x100": 100,
+              "total_x100": 400,
+              "tracks": { "common": 2, "cs": 2, "ict": 2 }
+            },
+            "part_iii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iv": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true }
+          }
+        },
+        "tieng_anh": {
+          "duration_minutes": 50,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 40,
+          "total_scored_questions": 40,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": {
+              "count": 40,
+              "scored_count": 40,
+              "points_each_x100": 25,
+              "total_x100": 1000,
+              "english_sections": [
+                { "name": "Đọc điền thông báo (Announcement)", "count": 6 },
+                { "name": "Đọc điền tờ rơi (Leaflet)", "count": 6 },
+                { "name": "Sắp xếp hội thoại / thư / đoạn văn", "count": 5 },
+                { "name": "Đọc điền khuyết câu / mệnh đề", "count": 5 },
+                { "name": "Đọc hiểu 8 câu", "count": 8 },
+                { "name": "Đọc hiểu 10 câu", "count": 10 }
+              ]
+            },
+            "part_ii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iv": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true }
+          }
+        }
+      }
+    },
+    "cv_7991": {
+      "label": "Chuẩn CV 7991/BGDĐT & CV 3175 (7đ Trắc nghiệm + 3đ Tự luận)",
+      "total_points_x100": 1000,
+      "matrices": {
+        "ngu_van": {
+          "duration_minutes": 90,
+          "allowed_durations": [60, 90],
+          "essay_only": true,
+          "require_outside_sgk_passage": true,
+          "requires_track_selection": false,
+          "total_generated_questions": 2,
+          "total_scored_questions": 2,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_ii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iv": {
+              "count": 2,
+              "scored_count": 2,
+              "points_each_x100": 500,
+              "total_x100": 1000,
+              "items_x100": [400, 600],
+              "item_labels": ["Đọc hiểu (ngữ liệu ngoài SGK)", "Viết (Nghị luận / Phân tích)"]
+            }
+          }
+        },
+        "toan": {
+          "duration_minutes": 90,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 21,
+          "total_scored_questions": 21,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 12, "scored_count": 12, "points_each_x100": 25, "total_x100": 300 },
+            "part_ii": { "count": 2, "scored_count": 2, "points_each_x100": 100, "total_x100": 200 },
+            "part_iii": { "count": 4, "scored_count": 4, "points_each_x100": 50, "total_x100": 200 },
+            "part_iv": {
+              "count": 3,
+              "scored_count": 3,
+              "points_each_x100": 100,
+              "total_x100": 300,
+              "items_x100": [100, 100, 100]
+            }
+          }
+        },
+        "vat_li": {
+          "duration_minutes": 45,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 25,
+          "total_scored_questions": 25,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 12, "scored_count": 12, "points_each_x100": 25, "total_x100": 300 },
+            "part_ii": { "count": 2, "scored_count": 2, "points_each_x100": 100, "total_x100": 200 },
+            "part_iii": { "count": 8, "scored_count": 8, "points_each_x100": 25, "total_x100": 200 },
+            "part_iv": {
+              "count": 3,
+              "scored_count": 3,
+              "points_each_x100": 100,
+              "total_x100": 300,
+              "items_x100": [100, 100, 100]
+            }
+          }
+        },
+        "hoa_hoc": {
+          "duration_minutes": 45,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 25,
+          "total_scored_questions": 25,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 12, "scored_count": 12, "points_each_x100": 25, "total_x100": 300 },
+            "part_ii": { "count": 2, "scored_count": 2, "points_each_x100": 100, "total_x100": 200 },
+            "part_iii": { "count": 8, "scored_count": 8, "points_each_x100": 25, "total_x100": 200 },
+            "part_iv": {
+              "count": 3,
+              "scored_count": 3,
+              "points_each_x100": 100,
+              "total_x100": 300,
+              "items_x100": [100, 100, 100]
+            }
+          }
+        },
+        "sinh_hoc": {
+          "duration_minutes": 45,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 25,
+          "total_scored_questions": 25,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 12, "scored_count": 12, "points_each_x100": 25, "total_x100": 300 },
+            "part_ii": { "count": 2, "scored_count": 2, "points_each_x100": 100, "total_x100": 200 },
+            "part_iii": { "count": 8, "scored_count": 8, "points_each_x100": 25, "total_x100": 200 },
+            "part_iv": {
+              "count": 3,
+              "scored_count": 3,
+              "points_each_x100": 100,
+              "total_x100": 300,
+              "items_x100": [100, 100, 100]
+            }
+          }
+        },
+        "dia_li": {
+          "duration_minutes": 45,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 25,
+          "total_scored_questions": 25,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 12, "scored_count": 12, "points_each_x100": 25, "total_x100": 300 },
+            "part_ii": { "count": 2, "scored_count": 2, "points_each_x100": 100, "total_x100": 200 },
+            "part_iii": { "count": 8, "scored_count": 8, "points_each_x100": 25, "total_x100": 200 },
+            "part_iv": {
+              "count": 3,
+              "scored_count": 3,
+              "points_each_x100": 100,
+              "total_x100": 300,
+              "items_x100": [100, 100, 100]
+            }
+          }
+        },
+        "lich_su": {
+          "duration_minutes": 45,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 19,
+          "total_scored_questions": 19,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 12, "scored_count": 12, "points_each_x100": 25, "total_x100": 300 },
+            "part_ii": { "count": 4, "scored_count": 4, "points_each_x100": 100, "total_x100": 400 },
+            "part_iii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iv": {
+              "count": 3,
+              "scored_count": 3,
+              "points_each_x100": 100,
+              "total_x100": 300,
+              "items_x100": [100, 100, 100]
+            }
+          }
+        },
+        "gdkt_pl": {
+          "duration_minutes": 45,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 19,
+          "total_scored_questions": 19,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 12, "scored_count": 12, "points_each_x100": 25, "total_x100": 300 },
+            "part_ii": { "count": 4, "scored_count": 4, "points_each_x100": 100, "total_x100": 400 },
+            "part_iii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iv": {
+              "count": 3,
+              "scored_count": 3,
+              "points_each_x100": 100,
+              "total_x100": 300,
+              "items_x100": [100, 100, 100]
+            }
+          }
+        },
+        "tin_hoc": {
+          "duration_minutes": 45,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 19,
+          "total_scored_questions": 19,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 12, "scored_count": 12, "points_each_x100": 25, "total_x100": 300 },
+            "part_ii": { "count": 4, "scored_count": 4, "points_each_x100": 100, "total_x100": 400 },
+            "part_iii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iv": {
+              "count": 3,
+              "scored_count": 3,
+              "points_each_x100": 100,
+              "total_x100": 300,
+              "items_x100": [100, 100, 100]
+            }
+          }
+        },
+        "cong_nghe_cn": {
+          "duration_minutes": 45,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 19,
+          "total_scored_questions": 19,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 12, "scored_count": 12, "points_each_x100": 25, "total_x100": 300 },
+            "part_ii": { "count": 4, "scored_count": 4, "points_each_x100": 100, "total_x100": 400 },
+            "part_iii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iv": {
+              "count": 3,
+              "scored_count": 3,
+              "points_each_x100": 100,
+              "total_x100": 300,
+              "items_x100": [100, 100, 100]
+            }
+          }
+        },
+        "cong_nghe_nn": {
+          "duration_minutes": 45,
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 19,
+          "total_scored_questions": 19,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": { "count": 12, "scored_count": 12, "points_each_x100": 25, "total_x100": 300 },
+            "part_ii": { "count": 4, "scored_count": 4, "points_each_x100": 100, "total_x100": 400 },
+            "part_iii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iv": {
+              "count": 3,
+              "scored_count": 3,
+              "points_each_x100": 100,
+              "total_x100": 300,
+              "items_x100": [100, 100, 100]
+            }
+          }
+        },
+        "tieng_anh": {
+          "duration_minutes": 45,
+          "allowed_durations": [45, 60],
+          "essay_only": false,
+          "require_outside_sgk_passage": false,
+          "requires_track_selection": false,
+          "total_generated_questions": 30,
+          "total_scored_questions": 30,
+          "total_points_x100": 1000,
+          "parts": {
+            "part_i": {
+              "count": 28,
+              "scored_count": 28,
+              "points_each_x100": 25,
+              "total_x100": 700,
+              "english_sections": [
+                { "name": "Listening (Script + Câu hỏi)", "count": 8 },
+                { "name": "Language (Ngữ âm - Từ vựng - Ngữ pháp)", "count": 10 },
+                { "name": "Reading (Đọc điền & Đọc hiểu)", "count": 10 }
+              ]
+            },
+            "part_ii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iii": { "count": 0, "scored_count": 0, "points_each_x100": 0, "total_x100": 0, "forbidden": true },
+            "part_iv": {
+              "count": 2,
+              "scored_count": 2,
+              "points_each_x100": 150,
+              "total_x100": 300,
+              "items_x100": [100, 200],
+              "item_labels": ["Writing Part 1: Viết lại câu / Nối câu", "Writing Part 2: Viết đoạn văn ngắn (120-150 từ)"]
+            }
+          }
+        }
+      }
+    }
+  }
+}
