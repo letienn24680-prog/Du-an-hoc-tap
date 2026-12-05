@@ -43,6 +43,15 @@ create table if not exists public.textbooks (
   updated_at timestamptz not null default now()
 );
 
+alter table public.textbooks add column if not exists original_filename text;
+alter table public.textbooks add column if not exists page_offset int not null default 0;
+alter table public.textbooks add column if not exists total_chapters int not null default 0;
+alter table public.textbooks add column if not exists total_lessons int not null default 0;
+alter table public.textbooks add column if not exists error_message text;
+alter table public.textbooks add column if not exists page_count int;
+alter table public.textbooks add column if not exists toc_json jsonb;
+alter table public.textbooks add column if not exists updated_at timestamptz not null default now();
+
 -- Drop any accidental global unique on file_sha256 / file_hash and enforce per-(user_id, file_sha256) uniqueness
 alter table public.textbooks drop constraint if exists textbooks_file_sha256_key;
 alter table public.textbooks drop constraint if exists textbooks_file_hash_key;
@@ -103,6 +112,10 @@ create table if not exists public.textbook_exercise_pool (
   source_page int,
   created_at timestamptz not null default now()
 );
+
+alter table public.clean_lessons add column if not exists error_message text;
+alter table public.clean_lessons add column if not exists updated_at timestamptz not null default now();
+alter table public.textbook_exercise_pool add column if not exists exercises jsonb not null default '[]'::jsonb;
 
 -- 6. Quizzes (JSONB)
 create table if not exists public.quizzes (
@@ -215,6 +228,10 @@ create table if not exists public.user_workspace_state (
   updated_at timestamptz not null default now()
 );
 
+alter table public.user_workspace_state add column if not exists collapsed_chapter_ids jsonb not null default '[]'::jsonb;
+
+alter table public.user_workspace_state add column if not exists collapsed_chapter_ids jsonb not null default '[]'::jsonb;
+
 -- 13. Central Learning Checkpoints (Checkpoint & Resume Engine with Optimistic Locking)
 create table if not exists public.learning_checkpoints (
   id uuid primary key default gen_random_uuid(),
@@ -231,7 +248,7 @@ create table if not exists public.learning_checkpoints (
     )
   ),
   item_id uuid not null,
-  textbook_id uuid references public.textbooks(id) on delete set null,
+  textbook_id uuid references public.textbooks(id) on delete cascade,
   title text not null,
   subtitle text not null default '',
   progress_percent int not null default 0 check (progress_percent >= 0 and progress_percent <= 100),
@@ -241,6 +258,8 @@ create table if not exists public.learning_checkpoints (
   updated_at timestamptz not null default now(),
   unique (user_id, item_type, item_id)
 );
+
+alter table public.learning_checkpoints add column if not exists textbook_id uuid references public.textbooks(id) on delete cascade;
 
 -- Indexes on user_id and query paths for fast RLS-scoped scans
 create index if not exists idx_profiles_user_id on public.profiles(user_id);

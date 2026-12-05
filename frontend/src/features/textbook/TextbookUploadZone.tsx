@@ -5,11 +5,13 @@ import {
   CheckCircle2,
   FileText,
   Loader2,
+  RotateCcw,
   UploadCloud,
 } from 'lucide-react';
+import * as tus from 'tus-js-client';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { apiPost } from '../../lib/api';
-import { supabase } from '../../lib/supabase';
+import { supabase, supabaseAnonKey, supabaseUrl } from '../../lib/supabase';
 import { useCleanerStore } from '../../store/useCleanerStore';
 import { MyTextbooksLibrary, type ResumeBookTarget } from './MyTextbooksLibrary';
 import { autoIndexPdfDocument } from './smartTextbookEngine';
@@ -42,6 +44,7 @@ export const MAX_PDF_BYTES = 50 * 1024 * 1024;
 
 export interface UploadItem {
   id: string;
+  file: File;
   fileName: string;
   sizeMB: string;
   step: 'checking' | 'uploading' | 'indexing' | 'done' | 'duplicate' | 'error';
@@ -164,13 +167,132 @@ export async function validatePdfUploadFile(
 
 export interface UploadTextbookCloudParams {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  sb: Pick<SupabaseClient, 'from' | 'storage'> | any;
+  sb: Pick<SupabaseClient, 'from' | 'storage' | 'auth'> | any;
   userId: string;
   file: File;
   subject: string;
   bookSeries: string;
   grade: string;
   onUploadProgress?: (percent: number) => void;
+  uploadBinary?: (
+    storagePath: string,
+    file: File,
+    onProgress?: (percent: number) => void
+  ) => Promise<void>;
+}
+
+/**
+ * Maps Supabase Storage, TUS resumable upload, RLS, or network errors into clear Vietnamese messages.
+ */
+export function formatVietnameseUploadError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const low = raw.toLowerCase();
+
+  if (/bucket\s+not\s+found/i.test(low) || /404/.test(low)) {
+    return 'Chưa khởi tạo kho lưu trữ "textbooks" trên Supabase. Hãy chạy file supabase_schema.sql trong SQL Editor.';
+  }
+  if (/row-level security|permission denied|unauthorized|403/.test(low)) {
+    return 'Tài khoản chưa đủ quyền ghi vào kho lưu trữ PDF (RLS). Hãy kiểm tra lại chính sách bảng & Storage hoặc đăng nhập lại.';
+  }
+  if (/401|jwt|session|token/.test(low)) {
+    return 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại trước khi tải sách lên.';
+  }
+  if (/413|payload too large|maximum size|exceeded/.test(low)) {
+    return 'Dung lượng file vượt quá giới hạn 50MB của kho lưu trữ Supabase.';
+  }
+  if (/failed to fetch|network|timeout|aborted|econn/.test(low)) {
+    return 'Mất kết nối mạng khi đang truyền file PDF. Vui lòng bấm "Thử lại" để tiếp tục upload.';
+  }
+  return raw || 'Có lỗi xảy ra khi tải sách lên đám mây.';
+}
+
+export interface TusUploadParams {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  sb: Pick<SupabaseClient, 'auth'> | any;
+  file: File;
+  storagePath: string;
+  endpointBaseUrl?: string;
+  anonKey?: string;
+  onUploadProgress?: (percent: number) => void;
+}
+
+/**
+ * Resumable chunked upload via TUS protocol (`6MB` chunks) directly to Supabase Storage `/storage/v1/upload/resumable`.
+ * Uses live session Bearer JWT and updates real byte upload percentage via `onProgress`.
+ */
+export async function uploadFileResumableViaTus(params: TusUploadParams): Promise<void> {
+  const {
+    sb,
+    file,
+    storagePath,
+    endpointBaseUrl = supabaseUrl,
+    anonKey = supabaseAnonKey,
+    onUploadProgress,
+  } = params;
+
+  const baseUrl = (endpointBaseUrl || '').replace(/\/+$/, '');
+  if (!baseUrl || !anonKey) {
+    throw new Error('Thiếu cấu hình VITE_SUPABASE_URL hoặc VITE_SUPABASE_ANON_KEY.');
+  }
+
+  const sessionRes = await sb.auth.getSession();
+  const accessToken = sessionRes?.data?.session?.access_token as string | undefined;
+  if (sessionRes?.error || !accessToken) {
+    throw new Error('Phiên đăng nhập đã hết hạn hoặc chưa hợp lệ. Vui lòng đăng nhập lại.');
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    let lastPct = -1;
+    const emitPct = (pct: number) => {
+      if (pct !== lastPct) {
+        lastPct = pct;
+        onUploadProgress?.(pct);
+      }
+    };
+
+    const upload = new tus.Upload(file, {
+      endpoint: `${baseUrl}/storage/v1/upload/resumable`,
+      retryDelays: [0, 1000, 3000, 5000],
+      chunkSize: 6 * 1024 * 1024,
+      uploadDataDuringCreation: true,
+      removeFingerprintOnSuccess: true,
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        apikey: anonKey,
+        'x-upsert': 'false',
+      },
+      metadata: {
+        bucketName: 'textbooks',
+        objectName: storagePath,
+        contentType: 'application/pdf',
+        cacheControl: '3600',
+      },
+      onError: (err) => {
+        reject(new Error(formatVietnameseUploadError(err)));
+      },
+      onProgress: (bytesUploaded, bytesTotal) => {
+        const total = Math.max(1, bytesTotal || file.size || 1);
+        const pct = Math.min(100, Math.max(0, Math.round((bytesUploaded / total) * 100)));
+        emitPct(pct);
+      },
+      onSuccess: () => {
+        emitPct(100);
+        resolve();
+      },
+    });
+
+    void upload
+      .findPreviousUploads()
+      .then((previousUploads) => {
+        if (previousUploads.length > 0) {
+          upload.resumeFromPreviousUpload(previousUploads[0]);
+        }
+        upload.start();
+      })
+      .catch(() => {
+        upload.start();
+      });
+  });
 }
 
 export type UploadTextbookCloudResult =
@@ -191,16 +313,25 @@ export type UploadTextbookCloudResult =
 /**
  * Pure upload orchestrator:
  * 1) SHA-256 per-user duplicate check before uploading
- * 2) Upload to UUID storage path `{user_id}/{uuid}.pdf`
+ * 2) Upload to UUID storage path `{user_id}/{uuid}.pdf` via TUS Resumable Upload (or injected binary uploader)
  * 3) Insert metadata into `textbooks` keeping original Vietnamese filename in `title` & `original_filename`
  * 4) Remove orphan storage object if DB insert fails
  */
 export async function uploadTextbookRecordToCloud(
   params: UploadTextbookCloudParams
 ): Promise<UploadTextbookCloudResult> {
-  const { sb, userId, file, subject, bookSeries, grade, onUploadProgress } = params;
+  const {
+    sb,
+    userId,
+    file,
+    subject,
+    bookSeries,
+    grade,
+    onUploadProgress,
+    uploadBinary,
+  } = params;
 
-  onUploadProgress?.(5);
+  onUploadProgress?.(0);
   const sha256 = await computeFileSha256(file);
 
   // Per-account SHA-256 duplicate check BEFORE uploading
@@ -226,19 +357,33 @@ export async function uploadTextbookRecordToCloud(
       : `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
   const storagePath = buildSafeStoragePath(userId, bookId);
 
-  onUploadProgress?.(25);
-  const { error: uploadError } = await sb.storage
-    .from('textbooks')
-    .upload(storagePath, file, {
-      contentType: 'application/pdf',
-      upsert: false,
+  if (uploadBinary) {
+    await uploadBinary(storagePath, file, onUploadProgress);
+  } else if (
+    sb?.auth &&
+    typeof sb.auth.getSession === 'function' &&
+    supabaseUrl &&
+    supabaseAnonKey
+  ) {
+    await uploadFileResumableViaTus({
+      sb,
+      file,
+      storagePath,
+      onUploadProgress,
     });
+  } else {
+    const { error: uploadError } = await sb.storage
+      .from('textbooks')
+      .upload(storagePath, file, {
+        contentType: 'application/pdf',
+        upsert: false,
+      });
 
-  if (uploadError) {
-    throw new Error(uploadError.message || 'Lỗi tải file lên Storage.');
+    if (uploadError) {
+      throw new Error(formatVietnameseUploadError(uploadError));
+    }
+    onUploadProgress?.(100);
   }
-
-  onUploadProgress?.(85);
   const originalFilename = (file.name || 'Sach_giao_khoa.pdf').normalize('NFC');
   const cleanTitle = originalFilename.replace(/\.pdf$/i, '').trim() || originalFilename;
 
@@ -357,6 +502,8 @@ export const TextbookUploadZone: React.FC<TextbookUploadZoneProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragCounterRef = useRef(0);
+  const pendingQueueRef = useRef<Array<{ itemId: string; file: File }>>([]);
+  const isProcessingRef = useRef(false);
 
   const [isDragging, setIsDragging] = useState(false);
   const [subject, setSubject] = useState<string>(TEXTBOOK_SUBJECTS[0]);
@@ -369,24 +516,12 @@ export const TextbookUploadZone: React.FC<TextbookUploadZoneProps> = ({
     setQueue((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
   };
 
-  const processSingleFile = async (file: File) => {
-    const itemId =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
-
-    setQueue((prev) => [
-      {
-        id: itemId,
-        fileName: file.name,
-        sizeMB,
-        step: 'checking',
-        uploadPercent: 0,
-        message: 'Đang kiểm tra định dạng PDF & SHA-256...',
-      },
-      ...prev,
-    ]);
+  const processSingleFile = async (file: File, itemId: string) => {
+    updateItem(itemId, {
+      step: 'checking',
+      uploadPercent: 0,
+      message: 'Đang kiểm tra định dạng PDF & SHA-256...',
+    });
 
     const validation = await validatePdfUploadFile(file);
     if (!validation.valid) {
@@ -402,33 +537,18 @@ export const TextbookUploadZone: React.FC<TextbookUploadZoneProps> = ({
     if (!sb) {
       updateItem(itemId, {
         step: 'error',
+        uploadPercent: 0,
         message: 'Chưa cấu hình kết nối Supabase Cloud.',
       });
       return;
     }
 
-    let progressTicker: ReturnType<typeof setInterval> | null = null;
     try {
       updateItem(itemId, {
         step: 'uploading',
-        uploadPercent: 12,
-        message: 'Bước 1/3: Đang tải file lên đám mây tài khoản (12%)...',
+        uploadPercent: 0,
+        message: 'Bước 1/3: Đang kết nối kênh tải lên TUS (0%)...',
       });
-
-      // Smooth visual upload progress while Supabase multipart upload completes
-      progressTicker = setInterval(() => {
-        setQueue((prev) =>
-          prev.map((it) => {
-            if (it.id !== itemId || it.step !== 'uploading') return it;
-            const nextPct = Math.min(82, it.uploadPercent + 10);
-            return {
-              ...it,
-              uploadPercent: nextPct,
-              message: `Bước 1/3: Đang tải file lên đám mây tài khoản (${nextPct}%)...`,
-            };
-          })
-        );
-      }, 350);
 
       const uploadResult = await uploadTextbookRecordToCloud({
         sb,
@@ -445,11 +565,6 @@ export const TextbookUploadZone: React.FC<TextbookUploadZoneProps> = ({
           });
         },
       });
-
-      if (progressTicker) {
-        clearInterval(progressTicker);
-        progressTicker = null;
-      }
 
       if (uploadResult.status === 'duplicate') {
         updateItem(itemId, {
@@ -491,17 +606,63 @@ export const TextbookUploadZone: React.FC<TextbookUploadZoneProps> = ({
 
       setLibraryRefreshTick((t) => t + 1);
     } catch (err: unknown) {
-      if (progressTicker) clearInterval(progressTicker);
-      const msg = err instanceof Error ? err.message : 'Có lỗi xảy ra khi tải sách lên.';
-      updateItem(itemId, { step: 'error', message: msg });
+      updateItem(itemId, {
+        step: 'error',
+        message: formatVietnameseUploadError(err),
+      });
+    }
+  };
+
+  const drainSequentialQueue = async () => {
+    if (isProcessingRef.current) return;
+    isProcessingRef.current = true;
+    try {
+      while (pendingQueueRef.current.length > 0) {
+        const next = pendingQueueRef.current.shift();
+        if (!next) continue;
+        await processSingleFile(next.file, next.itemId);
+      }
+    } finally {
+      isProcessingRef.current = false;
     }
   };
 
   const handleFilesSelected = (files: File[]) => {
     if (!files || files.length === 0) return;
-    files.forEach((file) => {
-      void processSingleFile(file);
+
+    const newEntries = files.map((file) => {
+      const itemId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
+      return {
+        item: {
+          id: itemId,
+          file,
+          fileName: file.name,
+          sizeMB,
+          step: 'checking' as const,
+          uploadPercent: 0,
+          message: 'Đang chờ đến lượt tải lên tuần tự...',
+        },
+        task: { itemId, file },
+      };
     });
+
+    setQueue((prev) => [...newEntries.map((e) => e.item), ...prev]);
+    pendingQueueRef.current.push(...newEntries.map((e) => e.task));
+    void drainSequentialQueue();
+  };
+
+  const handleRetryItem = (item: UploadItem) => {
+    updateItem(item.id, {
+      step: 'checking',
+      uploadPercent: 0,
+      message: 'Đang đưa lại vào hàng đợi tải lên...',
+    });
+    pendingQueueRef.current.push({ itemId: item.id, file: item.file });
+    void drainSequentialQueue();
   };
 
   return (
@@ -721,6 +882,17 @@ export const TextbookUploadZone: React.FC<TextbookUploadZoneProps> = ({
                 >
                   <BookOpen className="h-4 w-4" />
                   <span>Mở học ngay</span>
+                </button>
+              )}
+
+              {item.step === 'error' && item.file && (
+                <button
+                  type="button"
+                  onClick={() => handleRetryItem(item)}
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Thử lại</span>
                 </button>
               )}
             </div>

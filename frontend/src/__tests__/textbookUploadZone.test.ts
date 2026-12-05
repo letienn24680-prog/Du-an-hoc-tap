@@ -2,14 +2,47 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const { tusUploadCalls } = vi.hoisted(() => ({
+  tusUploadCalls: [] as Array<{ file: File; options: Record<string, unknown> }>,
+}));
+
+vi.mock('tus-js-client', () => {
+  class MockTusUpload {
+    file: File;
+    options: Record<string, unknown>;
+    constructor(file: File, options: Record<string, unknown>) {
+      this.file = file;
+      this.options = options;
+      tusUploadCalls.push({ file, options });
+    }
+    findPreviousUploads() {
+      return Promise.resolve([]);
+    }
+    resumeFromPreviousUpload() {}
+    start() {
+      const onProgress = this.options.onProgress as
+        | ((uploaded: number, total: number) => void)
+        | undefined;
+      const onSuccess = this.options.onSuccess as (() => void) | undefined;
+      onProgress?.(500, 1000);
+      onProgress?.(1000, 1000);
+      onSuccess?.();
+    }
+  }
+  return { Upload: MockTusUpload };
+});
+
 import {
   hasProcessingTextbooks,
   MyTextbooksLibrary,
 } from '../features/textbook/MyTextbooksLibrary';
 import {
   buildSafeStoragePath,
+  formatVietnameseUploadError,
   MAX_PDF_BYTES,
   TextbookUploadZone,
+  uploadFileResumableViaTus,
   uploadTextbookRecordToCloud,
   validatePdfUploadFile,
 } from '../features/textbook/TextbookUploadZone';
@@ -186,5 +219,66 @@ describe('TextbookUploadZone guards & cloud orchestrator', () => {
     expect(
       screen.getByText(/Sách giáo khoa của tài khoản này/i)
     ).toBeTruthy();
+  });
+
+  it('uses TUS 6MB chunked resumable upload with real progress (no 82% stall) and Vietnamese error mapping', async () => {
+    tusUploadCalls.length = 0;
+    const progressEvents: number[] = [];
+
+    const mockSb = {
+      auth: {
+        getSession: vi.fn().mockResolvedValue({
+          data: { session: { access_token: 'jwt-user-token-123' } },
+          error: null,
+        }),
+      },
+    };
+
+    await uploadFileResumableViaTus({
+      sb: mockSb,
+      file: makePdfFile(),
+      storagePath: 'user-1/book-uuid.pdf',
+      endpointBaseUrl: 'https://demo.supabase.co',
+      anonKey: 'anon-key-xyz',
+      onUploadProgress: (pct) => progressEvents.push(pct),
+    });
+
+    expect(tusUploadCalls).toHaveLength(1);
+    const { options } = tusUploadCalls[0];
+    expect(options.endpoint).toBe('https://demo.supabase.co/storage/v1/upload/resumable');
+    expect(options.chunkSize).toBe(6 * 1024 * 1024);
+    expect(options.retryDelays).toEqual([0, 1000, 3000, 5000]);
+    expect(options.headers).toEqual({
+      authorization: 'Bearer jwt-user-token-123',
+      apikey: 'anon-key-xyz',
+      'x-upsert': 'false',
+    });
+    expect(options.metadata).toEqual({
+      bucketName: 'textbooks',
+      objectName: 'user-1/book-uuid.pdf',
+      contentType: 'application/pdf',
+      cacheControl: '3600',
+    });
+    expect(progressEvents).toEqual([50, 100]);
+
+    expect(formatVietnameseUploadError(new Error('Bucket not found'))).toContain('supabase_schema.sql');
+    expect(formatVietnameseUploadError(new Error('413 Payload Too Large'))).toContain('50MB');
+    expect(formatVietnameseUploadError(new Error('Failed to fetch'))).toContain('Thử lại');
+  });
+
+  it('renders Thử lại button when a queued upload item fails validation or upload', async () => {
+    render(
+      React.createElement(TextbookUploadZone, {
+        userId: 'user-retry-1',
+        onBookReady: vi.fn(),
+      })
+    );
+
+    const fileInput = screen.getByTestId('pdf-file-input') as HTMLInputElement;
+    const badFile = new File(['not pdf'], 'bad.txt', { type: 'text/plain' });
+    fireEvent.change(fileInput, { target: { files: [badFile] } });
+
+    const retryBtn = await screen.findByRole('button', { name: /Thử lại/i });
+    expect(retryBtn).toBeTruthy();
   });
 });
