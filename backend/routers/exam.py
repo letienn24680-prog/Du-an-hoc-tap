@@ -10,9 +10,11 @@ from models.schemas import (
     EssayStepFeedback,
     ExamGenerateRequest,
     ExamGenerateResponse,
+    ExamMatrixSummary,
     ExamQuestion,
     GradeEssayRequest,
     GradeEssayResponse,
+    MatrixCognitiveRatioItem,
 )
 from services.exam_matrix import (
     get_matrix_spec,
@@ -295,19 +297,25 @@ def _generate_formal_matrix_exam(req: ExamGenerateRequest) -> ExamGenerateRespon
     title = f"Đề {mode_labels.get(req.config.exam_mode, 'ôn tập')} — {spec['subject_label']}"
     duration = req.config.duration_minutes or int(spec.get("duration_minutes", 50))
 
+    raw_ratios = spec.get("cognitive_ratios") or {}
+    ratio_items = [
+        MatrixCognitiveRatioItem(key=str(k), value=float(v))
+        for k, v in raw_ratios.items()
+    ]
+
     return ExamGenerateResponse(
         insufficient_content=False,
         warning_message="; ".join(errors) if errors else None,
         title=title,
         questions=validated_questions,
-        matrix_summary={
-            "subject_code": spec["subject_code"],
-            "subject_label": spec["subject_label"],
-            "standard_key": spec["standard_key"],
-            "standard_label": spec["standard_label"],
-            "total_points": float(total_score),
-            "cognitive_ratios": spec["cognitive_ratios"],
-        },
+        matrix_summary=ExamMatrixSummary(
+            subject_code=str(spec["subject_code"]),
+            subject_label=str(spec["subject_label"]),
+            standard_key=str(spec["standard_key"]),
+            standard_label=str(spec["standard_label"]),
+            total_points=float(total_score),
+            cognitive_ratios=ratio_items,
+        ),
         total_points=float(total_score),
         duration_minutes=duration,
         requires_track_selection=bool(spec.get("requires_track_selection")),

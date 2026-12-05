@@ -270,6 +270,7 @@ async function processSingleLesson(lessonId: string, expectedEpoch: number): Pro
         res = await extractCleanLessonClientSide({
           lesson,
           pagesText: payload.pages_text,
+          pagesImages: payload.pages_images,
           subject: state.subject,
         });
       } else {
@@ -294,6 +295,7 @@ async function processSingleLesson(lessonId: string, expectedEpoch: number): Pro
           res = await extractCleanLessonClientSide({
             lesson,
             pagesText: payload.pages_text,
+            pagesImages: payload.pages_images,
             subject: state.subject,
           });
         }
@@ -613,6 +615,9 @@ export const useCleanerStore = create<CleanerState>((set, get) => ({
         [lessonId]: {
           ...s.lessonsMap[lessonId],
           status: 'pending',
+          theory_blocks: [],
+          formula_cards: [],
+          extracted_exercises: [],
           error_message: null,
         },
       },

@@ -709,20 +709,55 @@ export async function indexPdfDocumentClientSide(params: {
   return parseVietnameseTextbookPages(allPages, fileName, subjectHint);
 }
 
+const CLIENT_GEMINI_MODEL_CHAIN = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+];
+
+function stripDataUrlPrefix(dataUrl: string): { mimeType: string; data: string } | null {
+  if (!dataUrl || !dataUrl.includes(',')) return null;
+  const [header, b64] = dataUrl.split(',', 2);
+  if (!b64) return null;
+  const mimeMatch = header.match(/data:([^;]+);base64/i);
+  return {
+    mimeType: mimeMatch ? mimeMatch[1] : 'image/jpeg',
+    data: b64.trim(),
+  };
+}
+
+function matchBoundaryLine(line: string, title?: string | null): boolean {
+  if (!title) return false;
+  const cleanLine = normalizeVietnameseText(line).toLowerCase();
+  const cleanTitle = normalizeVietnameseText(title).toLowerCase();
+  if (!cleanLine || cleanTitle.length < 4) return false;
+  const strippedTitle = cleanTitle
+    .replace(/^(?:bài|chương|chủ\s*đề|tiết)\s*\d+\s*[:.\-–—]?\s*/i, '')
+    .trim();
+  return (
+    cleanLine === cleanTitle ||
+    (cleanTitle.length >= 6 && cleanLine.includes(cleanTitle)) ||
+    (strippedTitle.length >= 8 && cleanLine.includes(strippedTitle))
+  );
+}
+
 /**
- * Extract clean TheoryBlocks, FormulaCards, and separated ExtractedExercises purely in the browser
- * (with optional direct Gemini call only if VITE_GEMINI_API_KEY is explicitly configured).
+ * Extract clean VERBATIM 100% TheoryBlocks (definitions, concepts, theorems, properties,
+ * rules, worked examples + solutions, notes) and separated ExtractedExercises purely in browser,
+ * with Gemini Vision / Text fallback chain if VITE_GEMINI_API_KEY is explicitly configured.
+ * NEVER emits fake 1-line placeholder text.
  */
 export async function extractCleanLessonClientSide(params: {
   lesson: CleanLessonRecord;
   pagesText: Array<{ page_number: number; text: string }>;
+  pagesImages?: Array<{ page_number: number; image_base64: string }>;
   subject: string;
 }): Promise<{
   theory_blocks: TheoryBlock[];
   formula_cards: FormulaCard[];
   extracted_exercises: ExtractedExercise[];
 }> {
-  const { lesson, pagesText, subject } = params;
+  const { lesson, pagesText, pagesImages = [], subject } = params;
   const combinedRaw = pagesText
     .map((p) => p.text)
     .filter(Boolean)
@@ -733,59 +768,79 @@ export async function extractCleanLessonClientSide(params: {
     (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_GEMINI_API_KEY || ''
   ).trim();
 
-  if (viteGeminiKey && combinedRaw.trim().length >= 40) {
-    try {
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-          viteGeminiKey
-        )}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  {
-                    text:
-                      `Phân tích bài SGK "${lesson.lesson_title}" (môn ${subject}). ` +
-                      `Trả về JSON chuẩn: { "theory_blocks": [{"section_index":1,"heading":"...","summary_points":["..."],"key_notes":["..."],"source_page":${lesson.printed_page_start}}], ` +
-                      `"formula_cards": [{"name":"...","latex":"...","variables":[{"symbol":"x","meaning":"...","unit":""}],"conditions":"...","source_page":${lesson.printed_page_start}}], ` +
-                      `"extracted_exercises": [{"exercise_index":1,"exercise_type":"bai_tap","title":"...","content":"...","source_page":${lesson.printed_page_start}}] }.\n` +
-                      `Chỉ đưa lý thuyết & công thức (KaTeX) vào theory_blocks/formula_cards, tách riêng bài tập vào extracted_exercises.\n\n` +
-                      combinedRaw.slice(0, 14000),
-                  },
-                ],
-              },
-            ],
-            generationConfig: { responseMimeType: 'application/json' },
-          }),
-        }
-      );
-      if (resp.ok) {
-        const json = (await resp.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        const parsed = JSON.parse(rawText) as {
-          theory_blocks?: TheoryBlock[];
-          formula_cards?: FormulaCard[];
-          extracted_exercises?: ExtractedExercise[];
-        };
-        if (Array.isArray(parsed.theory_blocks) && parsed.theory_blocks.length > 0) {
-          return {
-            theory_blocks: parsed.theory_blocks,
-            formula_cards: Array.isArray(parsed.formula_cards) ? parsed.formula_cards : [],
-            extracted_exercises: Array.isArray(parsed.extracted_exercises)
-              ? parsed.extracted_exercises
-              : [],
-          };
-        }
+  if (viteGeminiKey && (combinedRaw.trim().length >= 30 || pagesImages.length > 0)) {
+    const promptParts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+      {
+        text:
+          `Hãy trích xuất và CHÉP NGUYÊN VĂN 100% Y NHƯ ĐÚC TRONG SÁCH bài học "${lesson.lesson_title}" (Môn ${subject}, biên kết thúc trước "${lesson.next_lesson_title || 'BÀI TẬP'}"). ` +
+          `TUYỆT ĐỐI KHÔNG tóm tắt, rút gọn hay sinh câu giữ chỗ.\n` +
+          `Giữ đầy đủ nguyên văn từng mục (I, II, III / 1, 2, 3), Khái niệm, Định nghĩa, Định lý, Tính chất, Hệ quả, Quy tắc, Ví dụ mẫu kèm lời giải đầy đủ, Chú ý/Nhận xét.\n` +
+          `Chuyển công thức sang LaTeX chuẩn KaTeX. Tách riêng phần Bài tập / Luyện tập / Vận dụng sang extracted_exercises.\n` +
+          `Trả về JSON đúng schema: { "theory_blocks": [{"section_index":1,"heading":"...","summary_points":["..."],"key_notes":["..."],"source_page":${lesson.printed_page_start}}], ` +
+          `"formula_cards": [{"name":"...","latex":"...","variables":[{"symbol":"x","meaning":"...","unit":""}],"conditions":"...","source_page":${lesson.printed_page_start}}], ` +
+          `"extracted_exercises": [{"exercise_index":1,"exercise_type":"bai_tap","title":"...","content":"...","source_page":${lesson.printed_page_start}}] }.\n\n` +
+          (combinedRaw.trim() ? `VĂN BẢN TRANG SÁCH:\n${combinedRaw.slice(0, 24000)}` : ''),
+      },
+    ];
+
+    for (const imgItem of pagesImages.slice(0, 6)) {
+      const parsedImg = stripDataUrlPrefix(imgItem.image_base64);
+      if (parsedImg) {
+        promptParts.push({ inlineData: parsedImg });
       }
-    } catch {
-      // Fall through seamlessly to deterministic client parser
     }
+
+    for (const modelName of CLIENT_GEMINI_MODEL_CHAIN) {
+      try {
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+            viteGeminiKey
+          )}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: promptParts }],
+              generationConfig: {
+                responseMimeType: 'application/json',
+                temperature: 0.1,
+                maxOutputTokens: 16384,
+              },
+            }),
+          }
+        );
+        if (resp.status === 400) break;
+        if (resp.status === 429 || resp.status === 503 || resp.status === 404) continue;
+        if (resp.ok) {
+          const json = (await resp.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const parsed = JSON.parse(rawText) as {
+            theory_blocks?: TheoryBlock[];
+            formula_cards?: FormulaCard[];
+            extracted_exercises?: ExtractedExercise[];
+          };
+          if (Array.isArray(parsed.theory_blocks) && parsed.theory_blocks.length > 0) {
+            return {
+              theory_blocks: parsed.theory_blocks,
+              formula_cards: Array.isArray(parsed.formula_cards) ? parsed.formula_cards : [],
+              extracted_exercises: Array.isArray(parsed.extracted_exercises)
+                ? parsed.extracted_exercises
+                : [],
+            };
+          }
+        }
+      } catch {
+        // Try next fallback model or deterministic verbatim parser
+      }
+    }
+  }
+
+  if (combinedRaw.trim().length < 15) {
+    throw new Error(
+      'Trang PDF này là bản scan ảnh hoặc chưa trích xuất được văn bản. Cần kết nối Backend AI (hoặc cấu hình GEMINI_API_KEY) rồi bấm "Lọc lại bài này" để OCR nguyên văn nội dung.'
+    );
   }
 
   const theoryBlocks: TheoryBlock[] = [];
@@ -794,9 +849,22 @@ export async function extractCleanLessonClientSide(params: {
 
   let currentBlock: TheoryBlock | null = null;
   let inExerciseMode = false;
+  let startedLesson = false;
+  let reachedNextLesson = false;
   let exerciseBuf: string[] = [];
   let exerciseTitle = '';
   let exercisePage = lesson.printed_page_start;
+
+  const firstPageText = (pagesText[0]?.text || '').toLowerCase();
+  const hasStartHeadingInFirstPage = Boolean(
+    lesson.lesson_title &&
+      pagesText[0]?.text
+        .split(/\n+/)
+        .some((l) => matchBoundaryLine(l, lesson.lesson_title))
+  );
+  if (!hasStartHeadingInFirstPage && firstPageText.length > 0) {
+    startedLesson = true;
+  }
 
   const flushExercise = () => {
     const content = normalizeVietnameseText(exerciseBuf.join('\n'));
@@ -820,13 +888,29 @@ export async function extractCleanLessonClientSide(params: {
   };
 
   for (const pageObj of pagesText) {
-    const pageNum = Math.max(1, pageObj.page_number - (lesson.pdf_page_start - lesson.printed_page_start));
+    if (reachedNextLesson) break;
+    const pageNum = Math.max(
+      1,
+      pageObj.page_number - (lesson.pdf_page_start - lesson.printed_page_start)
+    );
     const rawLines = (pageObj.text || '')
       .split(/\n+/)
       .map((l) => normalizeVietnameseText(l))
       .filter((l) => l.length >= 2);
 
     for (const line of rawLines) {
+      if (!startedLesson) {
+        if (matchBoundaryLine(line, lesson.lesson_title)) {
+          startedLesson = true;
+        }
+        continue;
+      }
+
+      if (lesson.next_lesson_title && matchBoundaryLine(line, lesson.next_lesson_title)) {
+        reachedNextLesson = true;
+        break;
+      }
+
       if (EXERCISE_HEADING_RE.test(line)) {
         inExerciseMode = true;
         flushExercise();
@@ -835,7 +919,7 @@ export async function extractCleanLessonClientSide(params: {
         continue;
       }
 
-      if (NUMBERED_SUBHEADING_RE.test(line) && line.length <= 120) {
+      if (NUMBERED_SUBHEADING_RE.test(line) && line.length <= 140) {
         inExerciseMode = false;
         flushExercise();
         currentBlock = {
@@ -857,7 +941,7 @@ export async function extractCleanLessonClientSide(params: {
       if (!currentBlock) {
         currentBlock = {
           section_index: 1,
-          heading: lesson.lesson_title || 'Kiến thức trọng tâm',
+          heading: lesson.lesson_title || 'Nội dung bài học',
           summary_points: [],
           key_notes: [],
           source_page: pageNum,
@@ -873,7 +957,7 @@ export async function extractCleanLessonClientSide(params: {
 
       // Extract formula-looking lines cleanly
       if (
-        line.length <= 120 &&
+        line.length <= 140 &&
         (/[=∫∑√≤≥≠≈]|\\frac|\\int|\\sum/.test(line) || /\$.+\$/.test(line)) &&
         /[a-zA-Z0-9]/.test(line)
       ) {
@@ -897,15 +981,22 @@ export async function extractCleanLessonClientSide(params: {
     (b) => b.summary_points.length > 0 || b.key_notes.length > 0
   );
 
+  // If headings were skipped (e.g. only exercises matched), keep ALL verbatim paragraphs cleanly instead of placeholder
   if (nonEmptyBlocks.length === 0) {
+    const verbatimParagraphs = pagesText
+      .flatMap((p) =>
+        (p.text || '')
+          .split(/\n+/)
+          .map((l) => normalizeVietnameseText(l))
+          .filter((l) => l.length >= 2)
+      );
+    if (verbatimParagraphs.length === 0) {
+      throw new Error('Không tìm thấy nội dung văn bản trong phạm vi trang của bài học này.');
+    }
     nonEmptyBlocks.push({
       section_index: 1,
-      heading: lesson.lesson_title || 'Tóm tắt bài học',
-      summary_points: [
-        combinedRaw.trim()
-          ? combinedRaw.slice(0, 1200)
-          : `Nội dung SGK "${lesson.lesson_title}" (Trang ${lesson.printed_page_start}–${lesson.printed_page_end}). Nếu là bản PDF scan, hãy dùng tab Bản gốc PDF để khoanh vùng trực tiếp.`,
-      ],
+      heading: lesson.lesson_title,
+      summary_points: verbatimParagraphs,
       key_notes: [],
       source_page: lesson.printed_page_start,
     });
@@ -913,7 +1004,7 @@ export async function extractCleanLessonClientSide(params: {
 
   return {
     theory_blocks: nonEmptyBlocks,
-    formula_cards: formulaCards.slice(0, 12),
+    formula_cards: formulaCards.slice(0, 20),
     extracted_exercises: extractedExercises,
   };
 }

@@ -7,6 +7,7 @@ import {
   extractCleanLessonClientSide,
   parseVietnameseTextbookPages,
 } from '../lib/clientPdfIndexer';
+import { extractOutlineFileText } from '../lib/outlineFileExtractor';
 import type { CleanLessonRecord } from '../types';
 
 function createMockPdfDoc(pageLinesMap: Record<number, string[]>, numPages = 103): PDFDocumentProxy {
@@ -150,5 +151,54 @@ describe('Client-side 100% PDF Indexer & 1..N PDF Virtualization', () => {
     const nearEnd = computeVirtualizedPageRange([103], 103, 103, 2);
     expect(nearEnd.has(101)).toBe(true);
     expect(nearEnd.has(103)).toBe(true);
+  });
+
+  it('preserves 100% verbatim theory & examples without placeholders and rejects empty scanned pages cleanly', async () => {
+    const lesson: CleanLessonRecord = {
+      id: 'c1_l2',
+      chapter_index: 1,
+      chapter_title: 'Chương 1: Nguyên hàm',
+      lesson_index: 2,
+      lesson_title: 'Bài 2: Tích phân',
+      printed_page_start: 10,
+      printed_page_end: 14,
+      pdf_page_start: 11,
+      pdf_page_end: 15,
+      status: 'pending',
+      theory_blocks: [],
+      formula_cards: [],
+      extracted_exercises: [],
+    };
+
+    const longSentence =
+      'Ví dụ 1: Tính tích phân từ 0 đến 2 của hàm số f(x) = 3x^2. Giải: Ta có nguyên hàm F(x) = x^3, do đó kết quả bằng 2^3 - 0^3 = 8.';
+    const res = await extractCleanLessonClientSide({
+      lesson,
+      subject: 'Toán 12',
+      pagesText: [
+        {
+          page_number: 11,
+          text: `Bài 2: Tích phân\n1. Định nghĩa tích phân\n${longSentence}`,
+        },
+      ],
+    });
+
+    expect(res.theory_blocks[0].summary_points.join(' ')).toContain(longSentence);
+
+    // Must throw explicit OCR guidance rather than producing a fake 1-line placeholder when empty
+    await expect(
+      extractCleanLessonClientSide({
+        lesson,
+        subject: 'Toán 12',
+        pagesText: [],
+      })
+    ).rejects.toThrow(/scan|OCR|Lọc lại/i);
+
+    const txtFile = new File(['Câu 1: Giải phương trình $2^x = 8$.'], 'de-cuong-on-tap.txt', {
+      type: 'text/plain',
+    });
+    const extractedOutline = await extractOutlineFileText(txtFile);
+    expect(extractedOutline.filename).toBe('de-cuong-on-tap.txt');
+    expect(extractedOutline.extractedText).toContain('Giải phương trình $2^x = 8$');
   });
 });

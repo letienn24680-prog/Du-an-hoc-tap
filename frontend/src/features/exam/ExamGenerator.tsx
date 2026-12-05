@@ -15,8 +15,12 @@ import {
   GraduationCap,
   MessageSquareText,
   Lock,
+  FileUp,
+  FileText,
+  X,
 } from 'lucide-react';
 import { apiPost } from '../../lib/api';
+import { extractOutlineFileText } from '../../lib/outlineFileExtractor';
 import { useAppStore } from '../../store/useAppStore';
 import { useCleanerStore } from '../../store/useCleanerStore';
 import { useExamStore } from '../../store/useExamStore';
@@ -117,6 +121,12 @@ export const ExamGenerator: React.FC = () => {
   const [showOutlinePanel, setShowOutlinePanel] = useState(false);
   const [outlineRatio, setOutlineRatio] = useState<number>(0);
   const [outlineText, setOutlineText] = useState<string>('');
+  const [outlineFileInfo, setOutlineFileInfo] = useState<{ name: string; charCount: number } | null>(
+    null
+  );
+  const [outlineUploading, setOutlineUploading] = useState(false);
+  const [outlineUploadError, setOutlineUploadError] = useState<string | null>(null);
+  const [outlineDragging, setOutlineDragging] = useState(false);
 
   const [cleanerPhase, setCleanerPhase] = useState<'idle' | 'cleaning' | 'generating'>('idle');
   const [isLaunchingTutor, setIsLaunchingTutor] = useState(false);
@@ -300,6 +310,29 @@ export const ExamGenerator: React.FC = () => {
       setCognitiveLevels(['nhan_biet', 'thong_hieu', 'van_dung', 'van_dung_cao']);
     } else if (next === 'application_focus') {
       setCognitiveLevels(['thong_hieu', 'van_dung', 'van_dung_cao']);
+    }
+  };
+
+  const handleOutlineFileSelect = async (file?: File | null) => {
+    if (!file) return;
+    setOutlineUploadError(null);
+    setOutlineUploading(true);
+    setShowOutlinePanel(true);
+    try {
+      const res = await extractOutlineFileText(file);
+      setOutlineText((prev) =>
+        prev.trim() ? `${prev.trim()}\n\n${res.extractedText}` : res.extractedText
+      );
+      setOutlineFileInfo({ name: res.filename, charCount: res.charCount });
+      if (outlineRatio === 0) {
+        setOutlineRatio(50);
+      }
+    } catch (err) {
+      setOutlineUploadError(
+        err instanceof Error ? err.message : 'Không thể đọc nội dung file đề cương.'
+      );
+    } finally {
+      setOutlineUploading(false);
     }
   };
 
@@ -1023,11 +1056,93 @@ export const ExamGenerator: React.FC = () => {
                     className="flex-1 accent-indigo-600"
                   />
                 </div>
+
+                {/* Upload Outline File Dropzone (.pdf, .docx, .txt, .png, .jpg, .jpeg) */}
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setOutlineDragging(true);
+                  }}
+                  onDragLeave={(e) => {
+                    e.preventDefault();
+                    setOutlineDragging(false);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setOutlineDragging(false);
+                    const file = e.dataTransfer.files?.[0];
+                    if (file) void handleOutlineFileSelect(file);
+                  }}
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-dashed p-3 text-xs transition ${
+                    outlineDragging
+                      ? 'border-indigo-500 bg-indigo-50'
+                      : 'border-slate-300 bg-white'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2 text-slate-600">
+                    <FileUp className="h-4 w-4 shrink-0 text-indigo-600" />
+                    <span className="truncate">
+                      Kéo thả file đề cương (<code>.pdf</code>, <code>.docx</code>, <code>.txt</code>, ảnh <code>.png/.jpg</code>) hoặc chọn từ máy
+                    </span>
+                  </div>
+
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-700">
+                    {outlineUploading ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>Đang đọc file...</span>
+                      </>
+                    ) : (
+                      <>
+                        <FileUp className="h-3.5 w-3.5" />
+                        <span>Tải file đề cương</span>
+                      </>
+                    )}
+                    <input
+                      type="file"
+                      accept=".pdf,.docx,.txt,image/png,image/jpeg,.png,.jpg,.jpeg"
+                      disabled={outlineUploading}
+                      onChange={(e) => {
+                        const picked = e.target.files?.[0];
+                        e.target.value = '';
+                        if (picked) void handleOutlineFileSelect(picked);
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                {outlineFileInfo && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800">
+                    <span className="flex min-w-0 items-center gap-1.5 truncate">
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                      <span className="truncate">
+                        Đã nạp file: {outlineFileInfo.name} ({outlineFileInfo.charCount.toLocaleString('vi-VN')} ký tự)
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOutlineFileInfo(null);
+                        setOutlineText('');
+                      }}
+                      className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
+                      aria-label="Xóa file đề cương đã tải"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {outlineUploadError && (
+                  <p className="text-[11px] font-medium text-rose-600">{outlineUploadError}</p>
+                )}
+
                 <textarea
-                  rows={3}
+                  rows={4}
                   value={outlineText}
                   onChange={(e) => setOutlineText(e.target.value)}
-                  placeholder="Dán nội dung đề cương của trường bạn tại đây để AI trích/tạo biến thể thay số theo tỷ lệ đã chọn..."
+                  placeholder="Dán nội dung đề cương của trường bạn hoặc tải file ở trên — nội dung trích xuất sẽ hiện tại đây để bạn kiểm tra/chỉnh sửa..."
                   className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs outline-none focus:border-indigo-500"
                 />
               </div>

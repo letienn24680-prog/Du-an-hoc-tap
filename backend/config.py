@@ -30,10 +30,10 @@ class Settings:
 
     def __init__(self) -> None:
         self.gemini_api_key: str = os.getenv("GEMINI_API_KEY", "").strip()
-        self.gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip() or "gemini-3.5-flash"
+        self.gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
         self.gemini_live_model: str = (
-            os.getenv("GEMINI_LIVE_MODEL", "gemini-3.1-flash-live-preview").strip()
-            or "gemini-3.1-flash-live-preview"
+            os.getenv("GEMINI_LIVE_MODEL", "gemini-2.5-flash-native-audio-preview-09-2025").strip()
+            or "gemini-2.5-flash-native-audio-preview-09-2025"
         )
         self.allowed_origins: List[str] = _parse_origins(
             os.getenv(

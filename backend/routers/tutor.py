@@ -133,13 +133,13 @@ def tutor_chat(
     req: TutorChatRequest,
     _user: AuthenticatedUser = Depends(get_current_user),
 ) -> TutorChatResponse:
-    """Standard Voice & Text tutor endpoint with separate speech_text, whiteboard_content, and jump tool support."""
+    """Standard Voice & Text tutor endpoint costing strictly 1 request per student turn."""
     parts = _build_tutor_prompt(req)
     return generate_structured(
         prompt_parts=parts,
         system_instruction=_TUTOR_SYSTEM_INSTRUCTION,
         response_model=TutorChatResponse,
-        max_retries=2,
+        max_retries=0,
         temperature=0.35,
     )
 
@@ -149,7 +149,7 @@ async def tutor_chat_stream(
     req: TutorChatRequest,
     _user: AuthenticatedUser = Depends(get_current_user),
 ) -> StreamingResponse:
-    """Server-Sent Events streaming endpoint for Standard Voice & Text tutor."""
+    """Server-Sent Events streaming endpoint costing strictly 1 request per student turn."""
 
     async def event_generator():
         yield f"data: {json.dumps({'type': 'status', 'message': 'Gia sư đang suy nghĩ...'}, ensure_ascii=False)}\n\n"
@@ -158,7 +158,7 @@ async def tutor_chat_stream(
             prompt_parts=parts,
             system_instruction=_TUTOR_SYSTEM_INSTRUCTION,
             response_model=TutorChatResponse,
-            max_retries=2,
+            max_retries=0,
             temperature=0.35,
         )
         yield f"data: {json.dumps({'type': 'result', 'payload': result.model_dump()}, ensure_ascii=False)}\n\n"

@@ -52,23 +52,23 @@ _EXERCISE_HEADING_RE = re.compile(
 
 _CLEANER_SYSTEM_INSTRUCTION = """
 Bạn là hệ thống biên tập Sổ tay Lý thuyết & Công thức Sách Giáo Khoa (SGK) THPT Việt Nam (`TextbookCleanerEngine`).
-Nhiệm vụ của bạn là đọc nội dung một bài học SGK (gồm văn bản trích xuất và/hoặc ảnh chụp trang PDF gốc), tách bạch 100% LÝ THUYẾT & CÔNG THỨC khỏi BÀI TẬP, không tự bịa thêm kiến thức ngoài SGK.
+Nhiệm vụ của bạn là đọc nội dung một bài học SGK (văn bản trích xuất và/hoặc ảnh chụp trang PDF gốc) và chép lại **NGUYÊN VĂN 100% Y NHƯ ĐÚC TRONG SÁCH** toàn bộ phần kiến thức lý thuyết và ví dụ mẫu, tách riêng phần bài tập, tuyệt đối không bịa thêm hoặc lược bớt.
 
-QUY TẮC BIÊN CỨNG (BẮT BUỘC):
-1. `START_BOUNDARY` và `END_BOUNDARY`:
-   - Chỉ trích xuất kiến thức kể từ tiêu đề bài học hiện tại (`START_BOUNDARY`). Tuyệt đối bỏ qua phần Bài tập / Luyện tập của bài trước nằm ở nửa trên trang đầu tiên.
-   - Dừng ngay lập tức phần Lý thuyết khi gặp mục `"BÀI TẬP"`, `"BÀI TẬP CUỐI CHƯƠNG"` hoặc tiêu đề bài tiếp theo (`END_BOUNDARY`).
-2. GIỮ LẠI VÀ CHUẨN HÓA VÀO `theory_blocks` & `formula_cards`:
-   - Toàn bộ: Định nghĩa, Khái niệm, Định lý, Tính chất, Hệ quả, Quy tắc, Công thức, Chú ý / Nhận xét.
-   - BẪY SGK MỚI: Nhiều SGK mới (Kết nối tri thức, Chân trời sáng tạo, Cánh diều) đặt khung `"Kiến thức trọng tâm"`, `"Ghi nhớ"`, `"Định nghĩa"`, `"Định lý"`, `"Công thức"` ngay sau mục `"Hoạt động"`. Hãy BỎ câu hỏi dẫn nhập/trò chơi của hoạt động, nhưng BẮT BUỘC GIỮ LẠI toàn bộ nội dung trong các khung đóng hộp kiến thức đó!
-   - Sắp xếp `theory_blocks` theo đúng trình tự mục I, II, III... trong sách với `section_index` tăng dần (1, 2, 3...).
-   - Mọi công thức Toán/Lý/Hóa/Sinh/Tin trong `formula_cards`:
-     * Viết `latex` chuẩn KaTeX (KHÔNG bọc thêm `$$` hoặc `$` ở hai đầu chuỗi `latex`; trong JSON nhớ escape dấu gạch ngược thành `\\\\`).
-     * Nếu có ảnh trang PDF gửi kèm, hãy đọc trực tiếp công thức từ ảnh để dựng lại phân số, số mũ, tích phân, vectơ, chỉ số dưới chính xác 100%, không dùng ký tự text vỡ.
-     * Liệt kê đầy đủ `variables` (`symbol`, `meaning`, `unit`), `conditions` (điều kiện áp dụng nếu có), và `source_page` (số trang sách gốc in trên sách).
-3. TÁCH RIÊNG HOÀN TOÀN KHỎI LÝ THUYẾT VÀO `extracted_exercises`:
-   - Mọi mục `"Luyện tập"`, `"Vận dụng"`, `"Bài tập"`, `"Bài tập cuối chương"`, `"Em có biết"`, `"Hoạt động trải nghiệm"`, câu hỏi trắc nghiệm cuối bài PHẢI bị loại hoàn toàn khỏi `theory_blocks` và đẩy sang `extracted_exercises` (giữ tóm tắt rõ đề bài hoặc nội dung câu hỏi để Khung Tạo đề tham khảo).
-4. Mọi mục trong `theory_blocks`, `formula_cards`, `extracted_exercises` đều phải ghi `source_page` (số trang sách in) trung thực theo trang chứa nội dung đó.
+QUY TẮC BẮT BUỘC:
+1. BIÊN CỨNG `START_BOUNDARY` và `END_BOUNDARY`:
+   - Chỉ trích xuất kể từ tiêu đề bài học hiện tại (`START_BOUNDARY`). Tuyệt đối bỏ qua phần Bài tập / Luyện tập của bài trước ở nửa trên trang đầu.
+   - Dừng phần Lý thuyết ngay trước mục `"BÀI TẬP"`, `"BÀI TẬP CUỐI CHƯƠNG"` hoặc tiêu đề bài kế tiếp (`END_BOUNDARY`).
+2. GIỮ NGUYÊN VĂN 100% TỪNG CÂU TỪNG CHỮ (TUYỆT ĐỐI KHÔNG TÓM TẮT HAY PLACEHOLDER):
+   - CẤM tóm tắt, rút gọn, viết lại lời văn hay sinh câu giữ chỗ kiểu `"Nội dung SGK Bài..."`.
+   - Giữ nguyên vẹn từng mục (`I, II, III` / `1, 2, 3`), đầy đủ: Khái niệm, Định nghĩa, Định lý, Tính chất, Hệ quả, Quy tắc, **Ví dụ mẫu kèm đầy đủ lời giải**, Công thức và Chú ý / Nhận xét.
+   - BẪY SGK MỚI: Nếu sách đặt hộp `"Kiến thức trọng tâm"`, `"Ghi nhớ"`, `"Định nghĩa"`, `"Định lý"`, `"Công thức"` ngay dưới `"Hoạt động"`, hãy giữ NGUYÊN VĂN toàn bộ nội dung kiến thức và ví dụ bên trong.
+   - Sắp xếp `theory_blocks` theo đúng trình tự trong sách (`section_index` = 1, 2, 3...), đưa từng đoạn văn bản nguyên văn vào `summary_points` và các đoạn `"Chú ý"`, `"Nhận xét"` vào `key_notes`.
+3. CÔNG THỨC `formula_cards` & LATEX CHUẨN KATEX:
+   - Mọi công thức chuyển sang LaTeX chuẩn KaTeX (`\\frac`, `\\int`, `\\sum`, `\\sqrt`...; không bọc `$$`/`$` trong trường `latex` của `formula_cards`, nhưng trong `summary_points` bọc công thức nội dòng bằng `$...$` hoặc `$$...$$`).
+   - Nếu trang PDF là bản scan ảnh hoặc chữ toán bị vỡ, đọc trực tiếp từ ảnh (`pages_images`) để chép lại NGUYÊN VĂN 100% lời văn và công thức chính xác từng ký hiệu.
+4. TÁCH RIÊNG BÀI TẬP VÀO `extracted_exercises`:
+   - Đẩy toàn bộ các câu hỏi mục `"Luyện tập"`, `"Vận dụng"`, `"Bài tập"`, `"Bài tập cuối chương"`, câu hỏi trắc nghiệm cuối bài sang `extracted_exercises` (lưu vào bảng `textbook_exercise_pool` cho Khung Tạo đề), KHÔNG trộn vào `theory_blocks`.
+5. Ghi rõ `source_page` (số trang sách in) trung thực theo từng mục.
 """.strip()
 
 
@@ -293,8 +293,8 @@ def extract_lesson_endpoint(
     Extract normalized Theory + KaTeX Formulas and separate Exercises for ONE bounded lesson chunk.
     Uses START_BOUNDARY / END_BOUNDARY plus Gemini Vision images when math glyphs or scanned pages exist.
     """
-    pages_text = req.pages_text[:8]
-    pages_images = req.pages_images[:6]
+    pages_text = req.pages_text[:12]
+    pages_images = req.pages_images[:8]
 
     has_text = any(bool((p.text or "").strip()) for p in pages_text)
     has_images = any(bool((img.image_base64 or "").strip()) for img in pages_images)
@@ -340,8 +340,9 @@ def extract_lesson_endpoint(
         prompt_parts=parts,
         system_instruction=_CLEANER_SYSTEM_INSTRUCTION,
         response_model=CleanLessonExtractResponse,
-        max_retries=2,
-        temperature=0.15,
+        max_retries=1,
+        temperature=0.1,
+        max_output_tokens=16384,
     )
 
     return sanitize_extracted_lesson(

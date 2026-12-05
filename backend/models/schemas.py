@@ -85,15 +85,36 @@ class ExamQuestion(BaseModel):
     chapter: Optional[str] = None
 
 
+class MatrixCognitiveRatioItem(BaseModel):
+    key: str
+    value: float
+
+
+class ExamMatrixSummary(BaseModel):
+    subject_code: str = ""
+    subject_label: str = ""
+    standard_key: str = ""
+    standard_label: str = ""
+    total_points: float = 10.0
+    cognitive_ratios: List[MatrixCognitiveRatioItem] = Field(default_factory=list)
+
+
 class ExamGenerateResponse(BaseModel):
     insufficient_content: bool = False
     warning_message: Optional[str] = None
     title: str = ""
     questions: List[ExamQuestion] = Field(default_factory=list)
-    matrix_summary: Optional[dict] = None
+    matrix_summary: Optional[ExamMatrixSummary] = None
     total_points: float = 10.0
     duration_minutes: int = 15
     requires_track_selection: bool = False
+
+
+class StudyGuideFileExtractResponse(BaseModel):
+    filename: str
+    extracted_text: str
+    method: str = "text"
+    char_count: int = 0
 
 
 class GradeEssayRequest(BaseModel):

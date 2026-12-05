@@ -210,6 +210,59 @@ export async function apiDelete<TResponse>(path: string, signal?: AbortSignal): 
   return requestWithTracking<TResponse>('DELETE', path, undefined, signal);
 }
 
+export async function apiPostFormData<TResponse>(
+  path: string,
+  formData: FormData,
+  signal?: AbortSignal
+): Promise<TResponse> {
+  if (isBackendOnlineMisconfigured(API_BASE_URL)) {
+    throw new ApiError(BACKEND_UNCONFIGURED_MESSAGE, 0);
+  }
+
+  const url = `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+  const internalCtrl = new AbortController();
+  activeControllers.add(internalCtrl);
+
+  const onExternalAbort = () => internalCtrl.abort();
+  if (signal) {
+    if (signal.aborted) internalCtrl.abort();
+    else signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  try {
+    const headers = await authHeaders();
+    const response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: formData,
+      signal: internalCtrl.signal,
+    });
+    if (!response.ok) {
+      await parseErrorResponse(response);
+    }
+    return (await response.json()) as TResponse;
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AbortError' || err instanceof ApiError) {
+      throw err;
+    }
+    if (isBackendOnlineMisconfigured(API_BASE_URL)) {
+      throw new ApiError(BACKEND_UNCONFIGURED_MESSAGE, 0);
+    }
+    if (err instanceof TypeError) {
+      throw new ApiError(
+        `Không thể kết nối tới Backend AI (${API_BASE_URL}). Vui lòng kiểm tra server Backend hoặc cấu hình VITE_API_BASE_URL.`,
+        0
+      );
+    }
+    throw err;
+  } finally {
+    activeControllers.delete(internalCtrl);
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 /**
  * Flush request using `fetch(..., { keepalive: true })` for visibilitychange / pagehide events.
  */

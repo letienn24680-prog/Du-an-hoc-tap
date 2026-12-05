@@ -1,7 +1,7 @@
 import base64
 import json
 import re
-from typing import Any, List, Optional, Type, TypeVar
+from typing import Any, Dict, List, Optional, Type, TypeVar
 
 from fastapi import HTTPException
 from google import genai
@@ -12,6 +12,24 @@ from config import settings
 from models.schemas import SnippetInput
 
 T = TypeVar("T", bound=BaseModel)
+
+MODEL_FALLBACK_CHAIN: List[str] = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+]
+
+_LOW_QUOTA_DEPRECATED_MODELS = {
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+}
+
+_STRIPPED_SCHEMA_KEYS = {
+    "additionalProperties",
+    "additional_properties",
+    "$schema",
+    "title",
+}
 
 _LATEX_CONTROL_START_COMMANDS = re.compile(
     r'(?<!\\)\\(frac|forall|flat|frown|theta|tau|times|tilde|to|top|triangle|'
@@ -28,6 +46,57 @@ def get_gemini_client() -> genai.Client:
             detail="Máy chủ chưa cấu hình GEMINI_API_KEY trong file .env của thư mục backend.",
         )
     return genai.Client(api_key=settings.gemini_api_key)
+
+
+def clean_gemini_schema(schema: Any) -> Any:
+    """
+    Recursively remove keys rejected by Gemini API response_schema (`additionalProperties`,
+    `additional_properties`, `$schema`, `title`) across dicts and nested lists/defs.
+    """
+    if isinstance(schema, list):
+        return [clean_gemini_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+
+    cleaned: Dict[str, Any] = {}
+    for key, val in schema.items():
+        if key in _STRIPPED_SCHEMA_KEYS:
+            continue
+        cleaned[key] = clean_gemini_schema(val)
+    return cleaned
+
+
+def _build_model_chain() -> List[str]:
+    """
+    Prioritize the free-tier resilient fallback chain starting at `gemini-2.5-flash`,
+    avoiding deprecated/20-RPD models like `gemini-3.5-flash` or `gemini-3.6-flash`.
+    """
+    chain: List[str] = []
+    configured = (settings.gemini_model or "").strip()
+    if configured and configured not in _LOW_QUOTA_DEPRECATED_MODELS and configured not in chain:
+        chain.append(configured)
+    for model_name in MODEL_FALLBACK_CHAIN:
+        if model_name not in chain:
+            chain.append(model_name)
+    return chain
+
+
+def _extract_error_status_and_reason(exc: Exception) -> tuple[Optional[int], str]:
+    code = getattr(exc, "code", None)
+    if not isinstance(code, int):
+        code = getattr(exc, "status_code", None)
+    msg = str(exc or "")
+    upper = msg.upper()
+    if code is None:
+        if "400" in upper or "INVALID_ARGUMENT" in upper or "UNKNOWN NAME" in upper:
+            code = 400
+        elif "429" in upper or "RESOURCE_EXHAUSTED" in upper or "QUOTA" in upper:
+            code = 429
+        elif "503" in upper or "UNAVAILABLE" in upper or "OVERLOADED" in upper:
+            code = 503
+        elif "404" in upper or "NOT_FOUND" in upper:
+            code = 404
+    return (int(code) if isinstance(code, int) else None), msg
 
 
 def clean_json_text(raw: str) -> str:
@@ -101,32 +170,117 @@ def build_multimodal_parts(snippets: List[SnippetInput], header_text: str = "") 
     return parts
 
 
+def generate_with_fallback(
+    prompt_parts: List[Any],
+    system_instruction: str,
+    response_schema: Any = None,
+    temperature: float = 0.2,
+    max_output_tokens: int = 8192,
+    response_mime_type: Optional[str] = None,
+) -> Any:
+    """
+    Shared Gemini API caller with automatic model switching across `MODEL_FALLBACK_CHAIN`
+    on `429 RESOURCE_EXHAUSTED` / `503` and IMMEDIATE fail-fast on `400 INVALID_ARGUMENT`.
+    """
+    client = get_gemini_client()
+
+    cleaned_schema: Any = None
+    if response_schema is not None:
+        if isinstance(response_schema, type) and issubclass(response_schema, BaseModel):
+            cleaned_schema = clean_gemini_schema(response_schema.model_json_schema())
+        elif isinstance(response_schema, dict):
+            cleaned_schema = clean_gemini_schema(response_schema)
+        else:
+            cleaned_schema = response_schema
+
+    cfg_kwargs: Dict[str, Any] = {
+        "system_instruction": system_instruction,
+        "temperature": temperature,
+        "max_output_tokens": max_output_tokens,
+    }
+    if response_mime_type:
+        cfg_kwargs["response_mime_type"] = response_mime_type
+    elif cleaned_schema is not None:
+        cfg_kwargs["response_mime_type"] = "application/json"
+
+    if cleaned_schema is not None:
+        cfg_kwargs["response_schema"] = cleaned_schema
+
+    config = types.GenerateContentConfig(**cfg_kwargs)
+    model_chain = _build_model_chain()
+
+    hit_quota = False
+    last_exc: Optional[Exception] = None
+
+    for model_name in model_chain:
+        try:
+            return client.models.generate_content(
+                model=model_name,
+                contents=prompt_parts,
+                config=config,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            code, msg = _extract_error_status_and_reason(exc)
+            last_exc = exc
+
+            # Never retry or burn extra quota on 400 INVALID_ARGUMENT / malformed schema
+            if code == 400 or "INVALID_ARGUMENT" in msg.upper() or "UNKNOWN NAME" in msg.upper():
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Lỗi dữ liệu gửi Gemini API (400 INVALID_ARGUMENT): {msg[:400]}",
+                )
+
+            if code == 429 or "RESOURCE_EXHAUSTED" in msg.upper() or "QUOTA" in msg.upper():
+                hit_quota = True
+                continue
+
+            if code in (404, 503) or "UNAVAILABLE" in msg.upper() or "OVERLOADED" in msg.upper():
+                continue
+
+            # Other unexpected provider error: try remaining fallback models once
+            continue
+
+    if hit_quota:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "Tất cả các model AI miễn phí (gemini-2.5-flash, gemini-2.5-flash-lite, gemini-2.0-flash) "
+                "đều đang chạm giới hạn lượt dùng (429 RESOURCE_EXHAUSTED). "
+                "Vui lòng đợi vài phút rồi thử lại hoặc đổi GEMINI_API_KEY mới trên server Backend."
+            ),
+        )
+
+    raise HTTPException(
+        status_code=503,
+        detail=f"Không thể kết nối tới Gemini API lúc này. Chi tiết: {str(last_exc)[:350]}",
+    )
+
+
 def generate_structured(
     prompt_parts: List[Any],
     system_instruction: str,
     response_model: Type[T],
-    max_retries: int = 2,
+    max_retries: int = 1,
     temperature: float = 0.2,
+    max_output_tokens: int = 8192,
 ) -> T:
-    """Call Gemini with structured JSON output, cleaning and retrying on validation errors."""
-    client = get_gemini_client()
+    """Call Gemini with sanitized structured JSON schema and model fallback chain."""
     last_error: Optional[Exception] = None
     working_parts = list(prompt_parts)
 
     for attempt in range(max_retries + 1):
         try:
-            response = client.models.generate_content(
-                model=settings.gemini_model,
-                contents=working_parts,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    response_mime_type="application/json",
-                    response_schema=response_model,
-                    temperature=temperature,
-                    max_output_tokens=8192,
-                ),
+            response = generate_with_fallback(
+                prompt_parts=working_parts,
+                system_instruction=system_instruction,
+                response_schema=response_model,
+                temperature=temperature,
+                max_output_tokens=max_output_tokens,
+                response_mime_type="application/json",
             )
-            raw_text = response.text or ""
+            raw_text = getattr(response, "text", None) or ""
             if not raw_text and getattr(response, "parsed", None) is not None:
                 return response_model.model_validate(response.parsed)
 
@@ -142,6 +296,7 @@ def generate_structured(
                 payload = json.loads(cleaned)
             return response_model.model_validate(payload)
         except HTTPException:
+            # Propagate 400 / 429 / 503 immediately without useless retries
             raise
         except (json.JSONDecodeError, ValidationError, ValueError) as exc:
             last_error = exc

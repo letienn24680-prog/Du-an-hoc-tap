@@ -692,7 +692,7 @@ def run_background_textbook_index_pipeline(
                 _tp, lesson_pages, lesson_images, _chars = _extract_pdf_pages_with_pymupdf(
                     pdf_bytes,
                     start_page=item.pdf_page_start,
-                    end_page=min(item.pdf_page_end, item.pdf_page_start + 7),
+                    end_page=min(item.pdf_page_end, item.pdf_page_start + 11),
                     render_vision_if_scanned=True,
                     force_vision=is_stem,
                 )
@@ -704,7 +704,9 @@ def run_background_textbook_index_pipeline(
                     f"BÀI {item.lesson_index} (START_BOUNDARY): {item.lesson_title}\n"
                     f"BÀI KẾ TIẾP (END_BOUNDARY): {end_boundary}\n"
                     f"PHẠM VI TRANG IN: {item.printed_page_start} -> {item.printed_page_end} "
-                    f"(PDF trang {item.pdf_page_start} -> {item.pdf_page_end}, page_offset={verified_offset})."
+                    f"(PDF trang {item.pdf_page_start} -> {item.pdf_page_end}, page_offset={verified_offset}).\n"
+                    "YÊU CẦU: Giữ NGUYÊN VĂN 100% toàn bộ lý thuyết, định nghĩa, định lý, tính chất, quy tắc, "
+                    "ví dụ mẫu kèm lời giải và công thức KaTeX. Không tóm tắt."
                 ]
                 txt_joined = "\n\n".join(
                     f"[Trang sách ước lượng {max(1, p.page_number - verified_offset)} | PDF trang {p.page_number}]\n{p.text}"
@@ -712,8 +714,8 @@ def run_background_textbook_index_pipeline(
                     if p.text
                 )
                 if txt_joined:
-                    prompt_parts.append(f"VĂN BẢN PDF:\n{txt_joined[:12000]}")
-                for img in lesson_images[:6]:
+                    prompt_parts.append(f"VĂN BẢN PDF:\n{txt_joined[:24000]}")
+                for img in lesson_images[:8]:
                     img_part = decode_data_url_image(img.image_base64)
                     if img_part is not None:
                         prompt_parts.append(f"Ảnh trang PDF {img.page_number}:")
@@ -723,8 +725,9 @@ def run_background_textbook_index_pipeline(
                     prompt_parts=prompt_parts,
                     system_instruction=_CLEANER_SYSTEM_INSTRUCTION,
                     response_model=CleanLessonExtractResponse,
-                    max_retries=2,
-                    temperature=0.15,
+                    max_retries=1,
+                    temperature=0.1,
+                    max_output_tokens=16384,
                 )
                 cleaned = sanitize_extracted_lesson(
                     raw_extract,

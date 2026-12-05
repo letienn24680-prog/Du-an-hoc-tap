@@ -201,6 +201,40 @@ export function buildCleanLessonTheorySnippets(
   ];
 }
 
+function reconstructPageLines(items: unknown[]): string {
+  const lines: string[] = [];
+  let buf = '';
+  let lastY: number | null = null;
+
+  for (const rawItem of items) {
+    if (!rawItem || typeof rawItem !== 'object' || !('str' in rawItem)) continue;
+    const item = rawItem as { str?: string; hasEOL?: boolean; transform?: number[] };
+    const chunk = String(item.str || '');
+    const y = Array.isArray(item.transform) && item.transform.length >= 6 ? item.transform[5] : null;
+
+    if (lastY !== null && y !== null && Math.abs(y - lastY) > 4 && buf.trim()) {
+      const cleaned = normalizeVietnameseText(buf);
+      if (cleaned) lines.push(cleaned);
+      buf = '';
+    }
+
+    buf += (buf && chunk && !buf.endsWith(' ') && !chunk.startsWith(' ') ? ' ' : '') + chunk;
+
+    if (item.hasEOL && buf.trim()) {
+      const cleaned = normalizeVietnameseText(buf);
+      if (cleaned) lines.push(cleaned);
+      buf = '';
+    }
+    if (y !== null) lastY = y;
+  }
+
+  if (buf.trim()) {
+    const cleaned = normalizeVietnameseText(buf);
+    if (cleaned) lines.push(cleaned);
+  }
+  return lines.join('\n');
+}
+
 export async function extractLessonPagesPayload(params: {
   lesson: CleanLessonRecord;
   pdfDoc: PDFDocumentProxy | null;
@@ -221,35 +255,40 @@ export async function extractLessonPagesPayload(params: {
 
   const numPages = pdfDoc.numPages;
   const start = Math.max(1, Math.min(numPages, lesson.pdf_page_start));
-  const end = Math.min(numPages, Math.max(start, lesson.pdf_page_end), start + 7);
+  const end = Math.min(numPages, Math.max(start, lesson.pdf_page_end), start + 11);
 
   const pagesText: Array<{ page_number: number; text: string }> = [];
   let brokenMathFound = false;
+  let sparsePageFound = false;
 
   for (let p = start; p <= end; p += 1) {
     const page = await pdfDoc.getPage(p);
     const content = await page.getTextContent();
-    const rawText = content.items.map((item) => ('str' in item ? item.str : '')).join(' ');
-    if (detectBrokenMathGlyphs(rawText)) {
+    const rawJoined = content.items.map((item) => ('str' in item ? item.str : '')).join(' ');
+    if (detectBrokenMathGlyphs(rawJoined)) {
       brokenMathFound = true;
     }
-    const cleanText = normalizeVietnameseText(rawText);
-    if (cleanText.length >= 15) {
+    const cleanText = reconstructPageLines(content.items as unknown[]);
+    if (cleanText.length < 80) {
+      sparsePageFound = true;
+    }
+    if (cleanText.length >= 10) {
       pagesText.push({ page_number: p, text: cleanText });
     }
   }
 
   const needsVision =
     isScannedPdf ||
+    sparsePageFound ||
     isStemSubject(subject) ||
     brokenMathFound ||
     pagesText.length === 0;
 
   const pagesImages: Array<{ page_number: number; image_base64: string }> = [];
   if (needsVision) {
-    const visionEnd = Math.min(end, start + 5);
+    const visionEnd = Math.min(end, start + 7);
     for (let p = start; p <= visionEnd; p += 1) {
-      const img = await renderPageToJpegBase64(pdfDoc, p, 1100, 0.8);
+      const img = await renderPageToJpegBase64(pdfDoc, p, 1200, 0.85);
       if (img) {
         pagesImages.push({ page_number: p, image_base64: img });
       }

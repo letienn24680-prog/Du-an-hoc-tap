@@ -451,5 +451,130 @@ def test_validate_exam_matrix_and_short_answer_constraints():
     assert total_tin == Decimal("10.00")
 
 
+def test_clean_gemini_schema_removes_additional_properties_and_exam_schema_clean():
+    from models.schemas import ExamGenerateResponse
+    from services.gemini_client import clean_gemini_schema
+
+    dirty = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Root",
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "nested": {
+                "title": "Nested",
+                "type": "object",
+                "additional_properties": {"type": "string"},
+            }
+        },
+    }
+    cleaned = clean_gemini_schema(dirty)
+    serialized = json.dumps(cleaned)
+    assert "additionalProperties" not in serialized
+    assert "additional_properties" not in serialized
+    assert "$schema" not in serialized
+    assert '"title"' not in serialized
+
+    exam_schema = clean_gemini_schema(ExamGenerateResponse.model_json_schema())
+    exam_serialized = json.dumps(exam_schema)
+    assert "additionalProperties" not in exam_serialized
+    assert "additional_properties" not in exam_serialized
+
+
+def test_generate_with_fallback_stops_on_400_and_rotates_models_on_429(monkeypatch):
+    import types as pytypes
+    import pytest
+    from fastapi import HTTPException
+    from config import settings
+    from services import gemini_client
+
+    monkeypatch.setattr(settings, "gemini_api_key", "TEST_KEY")
+    monkeypatch.setattr(settings, "gemini_model", "gemini-3.5-flash")
+
+    # 1. Immediate stop on 400 INVALID_ARGUMENT (called only ONCE)
+    called_400 = []
+
+    class FakeClient400:
+        class models:
+            @staticmethod
+            def generate_content(model, contents, config):
+                called_400.append(model)
+                raise Exception("400 INVALID_ARGUMENT: Unknown name 'additional_properties'")
+
+    monkeypatch.setattr(gemini_client, "get_gemini_client", lambda: FakeClient400())
+    with pytest.raises(HTTPException) as exc_400:
+        gemini_client.generate_with_fallback(["hi"], "sys")
+    assert exc_400.value.status_code == 400
+    assert len(called_400) == 1
+
+    # 2. Automatic switch across MODEL_FALLBACK_CHAIN on 429 RESOURCE_EXHAUSTED
+    called_429 = []
+
+    class FakeClient429Fallback:
+        class models:
+            @staticmethod
+            def generate_content(model, contents, config):
+                called_429.append(model)
+                if model == "gemini-2.5-flash":
+                    raise Exception("429 RESOURCE_EXHAUSTED: Quota exceeded")
+                return pytypes.SimpleNamespace(text="OK from fallback")
+
+    monkeypatch.setattr(gemini_client, "get_gemini_client", lambda: FakeClient429Fallback())
+    resp = gemini_client.generate_with_fallback(["hi"], "sys")
+    assert resp.text == "OK from fallback"
+    assert called_429 == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+
+    # 3. Exhausting ALL models returns clear HTTP 429 Vietnamese guidance
+    class FakeClientAll429:
+        class models:
+            @staticmethod
+            def generate_content(model, contents, config):
+                raise Exception("429 RESOURCE_EXHAUSTED")
+
+    monkeypatch.setattr(gemini_client, "get_gemini_client", lambda: FakeClientAll429())
+    with pytest.raises(HTTPException) as exc_all:
+        gemini_client.generate_with_fallback(["hi"], "sys")
+    assert exc_all.value.status_code == 429
+    assert "gemini-2.5-flash-lite" in exc_all.value.detail
+
+
+def test_study_guide_extract_file_txt_and_docx():
+    import io
+    import zipfile
+
+    txt_res = client.post(
+        "/api/study-guide/extract-file",
+        files={"file": ("de_cuong.txt", "Câu 1: Tính tích phân \\int_0^1 x dx.".encode("utf-8"), "text/plain")},
+    )
+    assert txt_res.status_code == 200
+    assert "Tính tích phân" in txt_res.json()["extracted_text"]
+
+    # Minimal valid DOCX archive
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:body><w:p><w:r><w:t>Đề cương Toán 12 Chương 4</w:t></w:r></w:p></w:body>'
+            '</w:document>',
+        )
+    buf.seek(0)
+    docx_res = client.post(
+        "/api/study-guide/extract-file",
+        files={
+            "file": (
+                "de_cuong.docx",
+                buf.getvalue(),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+    )
+    assert docx_res.status_code == 200
+    assert docx_res.json()["method"] == "docx"
+    assert "Đề cương Toán 12 Chương 4" in docx_res.json()["extracted_text"]
+
+
+
 
 
